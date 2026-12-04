@@ -211,7 +211,8 @@ render_header('Calculadoras', 'calculadoras');
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Prueba</label>
-          <select id="par-prueba" class="form-control">
+          <select id="par-prueba" class="form-control" onchange="actualizarParcialesForm()">
+            <option value="50_25">50m (25m por longitud)</option>
             <option value="100_25">100m (25m por longitud)</option>
             <option value="200_25">200m (25m por longitud)</option>
             <option value="400_25">400m (25m por longitud)</option>
@@ -230,7 +231,16 @@ render_header('Calculadoras', 'calculadoras');
           <input type="text" id="par-tiempo" class="form-control" placeholder="Ej: 1:05.43">
         </div>
       </div>
-      <div class="form-group">
+      <div class="form-group" id="par-estilo-group" style="display:none;">
+        <label class="form-label">Estilo</label>
+        <select id="par-estilo" class="form-control">
+          <option value="L">Libre</option>
+          <option value="E">Espalda</option>
+          <option value="B">Braza</option>
+          <option value="M">Mariposa</option>
+        </select>
+      </div>
+      <div class="form-group" id="par-estrategia-group">
         <label class="form-label">Estrategia de pacing</label>
         <select id="par-estrategia" class="form-control">
           <option value="uniforme">Uniforme (mismo ritmo)</option>

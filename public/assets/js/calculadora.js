@@ -280,6 +280,24 @@ window.limpiarMinimas = function() {
 // ============================================================
 // Calculadora de Parciales
 // ============================================================
+// Reparto de parciales en 50m (P1 = primer 25m, P2 = segundo 25m), masc/fem
+const PARCIALES_50 = {
+  L: [0.478, 0.522],
+  B: [0.465, 0.535],
+  E: [0.488, 0.512],
+  M: [0.465, 0.535],
+};
+
+// Muestra estilo solo en 50m (y oculta la estrategia, que no aplica)
+window.actualizarParcialesForm = function() {
+  const es50 = document.getElementById('par-prueba').value.startsWith('50_');
+  document.getElementById('par-estilo-group').style.display     = es50 ? '' : 'none';
+  document.getElementById('par-estrategia-group').style.display = es50 ? 'none' : '';
+};
+document.addEventListener('DOMContentLoaded', () => {
+  if (document.getElementById('par-prueba')) actualizarParcialesForm();
+});
+
 window.calcularParciales = function() {
   const pruebaVal  = document.getElementById('par-prueba').value;
   const tiempoStr  = document.getElementById('par-tiempo').value;
@@ -296,10 +314,23 @@ window.calcularParciales = function() {
 
   if (!isFinite(numTramos) || numTramos <= 0) { errorEl.textContent = 'Error en la prueba seleccionada.'; return; }
 
-  const factors  = generarFactors(numTramos, estrategia);
-  const sumFactors = factors.reduce((a, b) => a + b, 0);
-  const splits   = factors.map(f => f * totalTime / sumFactors);
-  const tempsBase = totalTime / numTramos;
+  // 50m: reparto fijo por estilo en dos parciales de 25m (P1/P2), igual en masc/fem
+  const es50   = distancia === 50;
+  const estilo = document.getElementById('par-estilo').value;
+  let splits, tramoM, nTramos;
+  if (es50) {
+    const [p1, p2] = PARCIALES_50[estilo] || PARCIALES_50.L;
+    splits  = [totalTime * p1, totalTime * p2];
+    tramoM  = 25;
+    nTramos = 2;
+  } else {
+    const factors    = generarFactors(numTramos, estrategia);
+    const sumFactors = factors.reduce((a, b) => a + b, 0);
+    splits  = factors.map(f => f * totalTime / sumFactors);
+    tramoM  = piscina;
+    nTramos = numTramos;
+  }
+  const tempsBase = totalTime / nTramos;
 
   const tbody = document.getElementById('par-splits');
   tbody.innerHTML = '';
@@ -314,7 +345,7 @@ window.calcularParciales = function() {
     const signe = diff >= 0 ? '+' : '';
     tr.innerHTML = `
       <td>${i + 1}</td>
-      <td>${(i + 1) * piscina}m</td>
+      <td>${(i + 1) * tramoM}m</td>
       <td class="accent">${formatTime(s)}</td>
       <td>${formatTime(acum)}</td>
       <td style="font-size:12px;color:${pct < -0.5 ? '#16a34a' : pct > 0.5 ? '#f59e0b' : '#888'}">
@@ -326,7 +357,12 @@ window.calcularParciales = function() {
 
   const legendEl = document.getElementById('par-legend');
   const noteEl   = document.getElementById('par-note');
-  if (estrategia === 'negativo') {
+  if (es50) {
+    const [p1, p2] = PARCIALES_50[estilo] || PARCIALES_50.L;
+    const nomEstilo = { L:'Libre', E:'Espalda', B:'Braza', M:'Mariposa' }[estilo] || 'Libre';
+    legendEl.innerHTML = '<span style="color:#16a34a">■</span> Tramos rápidos &nbsp;<span style="color:#f59e0b">■</span> Tramos lentos';
+    noteEl.textContent = `50 ${nomEstilo}: P1 = marca × ${p1.toFixed(3).replace('.', ',')}, P2 = marca × ${p2.toFixed(3).replace('.', ',')} (parciales de 25m).`;
+  } else if (estrategia === 'negativo') {
     legendEl.innerHTML = '<span style="color:#16a34a">■</span> Tramos rápidos &nbsp;<span style="color:#f59e0b">■</span> Tramos lentos';
     noteEl.textContent = 'Split negativo: arranque prudente, aceleración progresiva hacia el final. Recomendado para 200m y distancias largas.';
   } else if (estrategia === 'positivo') {
