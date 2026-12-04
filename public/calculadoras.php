@@ -2,6 +2,7 @@
 require_once dirname(__DIR__) . '/config/db.php';
 require_once dirname(__DIR__) . '/includes/auth.php';
 require_once dirname(__DIR__) . '/includes/layout.php';
+require_once dirname(__DIR__) . '/includes/parciales.php';
 
 //require_login();
 //require_nadador_activo();
@@ -10,6 +11,7 @@ require_once dirname(__DIR__) . '/includes/layout.php';
 $finaTimesJson = $pdo->query("SELECT valor FROM config WHERE clave='fina_times' LIMIT 1")->fetchColumn() ?: null;
 $minimasJson   = $pdo->query("SELECT valor FROM config WHERE clave='minimas_rfen' LIMIT 1")->fetchColumn() ?: null;
 $edadesCatJson  = $pdo->query("SELECT valor FROM config WHERE clave='minimas_edats' LIMIT 1")->fetchColumn() ?: null;
+$parcialesJson  = json_encode(parciales_coef($pdo));
 
 render_header('Calculadoras', 'calculadoras');
 ?>
@@ -238,6 +240,7 @@ render_header('Calculadoras', 'calculadoras');
           <option value="E">Espalda</option>
           <option value="B">Braza</option>
           <option value="M">Mariposa</option>
+          <option value="X">Estilos</option>
         </select>
       </div>
       <div class="form-group" id="par-estrategia-group">
@@ -270,6 +273,7 @@ render_header('Calculadoras', 'calculadoras');
   </div>
 </div>
 
+<script>window.PARCIALES_COEF = <?= $parcialesJson ?>;</script>
 <?php if ($finaTimesJson || $minimasJson || $edadesCatJson): ?>
 <script>
 <?php if ($finaTimesJson): ?>window.FINA_TIMES_DB = <?= $finaTimesJson ?>;<?php endif; ?>

@@ -280,19 +280,32 @@ window.limpiarMinimas = function() {
 // ============================================================
 // Calculadora de Parciales
 // ============================================================
-// Reparto de parciales en 50m (P1 = primer 25m, P2 = segundo 25m), masc/fem
-const PARCIALES_50 = {
-  L: [0.478, 0.522],
-  B: [0.465, 0.535],
-  E: [0.488, 0.512],
-  M: [0.465, 0.535],
+// Reparto por parciales para 50/100/200 (fracción del tiempo final).
+// Viene de config (/admin/config → Parciales); aquí solo el respaldo.
+const PARCIALES_DEF = {
+  '50L': [0.478, 0.522], '50E': [0.488, 0.512], '50B': [0.465, 0.535], '50M': [0.465, 0.535],
 };
+const ESTILO_NOM = { L:'Libre', E:'Espalda', B:'Braza', M:'Mariposa', X:'Estilos' };
 
-// Muestra estilo solo en 50m (y oculta la estrategia, que no aplica)
+function parcialesCoef(clave) {
+  const db = window.PARCIALES_COEF || {};
+  return db[clave] || PARCIALES_DEF[clave] || null;
+}
+
+function distanciaParciales() {
+  return parseInt(document.getElementById('par-prueba').value.split('_')[0], 10);
+}
+
+// Estilo en 50/100/200 (sin Estilos en 50); estrategia solo en 400 o más
 window.actualizarParcialesForm = function() {
-  const es50 = document.getElementById('par-prueba').value.startsWith('50_');
-  document.getElementById('par-estilo-group').style.display     = es50 ? '' : 'none';
-  document.getElementById('par-estrategia-group').style.display = es50 ? 'none' : '';
+  const dist   = distanciaParciales();
+  const conEst = dist <= 200;
+  document.getElementById('par-estilo-group').style.display     = conEst ? '' : 'none';
+  document.getElementById('par-estrategia-group').style.display = conEst ? 'none' : '';
+  const sel = document.getElementById('par-estilo');
+  const optX = sel.querySelector('option[value="X"]');
+  optX.hidden = optX.disabled = dist === 50;
+  if (dist === 50 && sel.value === 'X') sel.value = 'L';
 };
 document.addEventListener('DOMContentLoaded', () => {
   if (document.getElementById('par-prueba')) actualizarParcialesForm();
@@ -314,15 +327,15 @@ window.calcularParciales = function() {
 
   if (!isFinite(numTramos) || numTramos <= 0) { errorEl.textContent = 'Error en la prueba seleccionada.'; return; }
 
-  // 50m: reparto fijo por estilo en dos parciales de 25m (P1/P2), igual en masc/fem
-  const es50   = distancia === 50;
+  // 50/100/200: reparto por estilo (50 → 2×25m, 100 → 4×25m, 200 → 4×50m)
   const estilo = document.getElementById('par-estilo').value;
+  const coef   = distancia <= 200 ? parcialesCoef(distancia + estilo) : null;
   let splits, tramoM, nTramos;
-  if (es50) {
-    const [p1, p2] = PARCIALES_50[estilo] || PARCIALES_50.L;
-    splits  = [totalTime * p1, totalTime * p2];
-    tramoM  = 25;
-    nTramos = 2;
+  if (coef) {
+    const suma = coef.reduce((a, b) => a + b, 0);
+    splits  = coef.map(c => totalTime * c / suma);
+    nTramos = coef.length;
+    tramoM  = distancia / nTramos;
   } else {
     const factors    = generarFactors(numTramos, estrategia);
     const sumFactors = factors.reduce((a, b) => a + b, 0);
@@ -357,11 +370,10 @@ window.calcularParciales = function() {
 
   const legendEl = document.getElementById('par-legend');
   const noteEl   = document.getElementById('par-note');
-  if (es50) {
-    const [p1, p2] = PARCIALES_50[estilo] || PARCIALES_50.L;
-    const nomEstilo = { L:'Libre', E:'Espalda', B:'Braza', M:'Mariposa' }[estilo] || 'Libre';
+  if (coef) {
     legendEl.innerHTML = '<span style="color:#16a34a">■</span> Tramos rápidos &nbsp;<span style="color:#f59e0b">■</span> Tramos lentos';
-    noteEl.textContent = `50 ${nomEstilo}: P1 = marca × ${p1.toFixed(3).replace('.', ',')}, P2 = marca × ${p2.toFixed(3).replace('.', ',')} (parciales de 25m).`;
+    const reparto = coef.map((c, i) => `P${i + 1} ${(c * 100).toFixed(1).replace('.', ',')}%`).join(' · ');
+    noteEl.textContent = `${distancia} ${ESTILO_NOM[estilo] || ''}: reparto por parciales de ${tramoM}m (${reparto}).`;
   } else if (estrategia === 'negativo') {
     legendEl.innerHTML = '<span style="color:#16a34a">■</span> Tramos rápidos &nbsp;<span style="color:#f59e0b">■</span> Tramos lentos';
     noteEl.textContent = 'Split negativo: arranque prudente, aceleración progresiva hacia el final. Recomendado para 200m y distancias largas.';

@@ -36,6 +36,7 @@ cn-medio-cudeyo/
 │   ├── logros.php         ← marca_logros()/logros_resumen(): ¿la marca es récord del club, marca de edad o mejor personal? (flash al guardar)
 │   ├── avisos.php         ← Campanita: comentarios de competición sin leer (nadador ↔ staff), leídos por usuario e hilo
 │   ├── entrenos.php       ← Helpers entrenos por grupo (subida fotos/PDF, visibilidad, avisos de nuevos)
+│   ├── parciales.php      ← Coeficientes de parciales de la calculadora (config 'parciales_coef'; 50→2×25, 100→4×25, 200→4×50) + importación World Aquatics
 │   └── encuestas.php      ← Helpers encuestas estilo Google Forms (ENC_TIPOS, validar, guardar, resultados, export)
 └── public/                ← DocumentRoot de Apache
     ├── assets/
@@ -60,7 +61,8 @@ cn-medio-cudeyo/
     │   ├── marcas.php      ← Gestión marcas por liga > nadador
     │   ├── ranking.php     ← Ranking con filtros liga/prueba/piscina
     │   ├── noticias.php    ← CRUD noticias
-    │   ├── config.php      ← Configuración (temporada, FINA, mínimas)
+    │   ├── config.php      ← Configuración (temporada, FINA, mínimas, parciales calculadora)
+    │   ├── parciales_wa.php ← API JSON: campeonatos/pruebas/parciales de World Aquatics (una llamada por prueba)
     │   ├── contacto.php    ← Mensajes de contacto
     │   ├── comunicaciones.php ← Mensajes + encuestas: listado / editor (?nueva, ?editar) / resultados (?ver)
     │   ├── comunicacion_exportar.php ← Respuestas de encuesta a CSV (Excel, ';' + BOM)

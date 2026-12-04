@@ -4,6 +4,7 @@ require_once dirname(__DIR__, 2) . '/includes/auth.php';
 require_once dirname(__DIR__, 2) . '/includes/layout.php';
 
 require_once dirname(__DIR__, 2) . '/includes/equipacion.php';
+require_once dirname(__DIR__, 2) . '/includes/parciales.php';
 
 require_admin_area(['director_tecnico']);
 
@@ -43,6 +44,27 @@ $anioActual  = (int)date('Y');
 $temporadas = [];
 for ($y = $anioActual - 2; $y <= $anioActual + 3; $y++) {
     $temporadas[] = $y . '-' . substr((string)($y + 1), 2);
+}
+
+// --- POST: parciales de la calculadora (formulario propio) ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'parciales') {
+    csrf_verify();
+    if (isset($_POST['restaurar'])) {
+        $pdo->prepare("DELETE FROM config WHERE clave='parciales_coef'")->execute();
+        flash('Parciales restaurados a los valores por defecto.', 'success');
+    } else {
+        [$coef, $errores] = parciales_validar($_POST['par'] ?? []);
+        if ($errores) {
+            flash('No se han guardado los parciales: ' . implode(' ', $errores), 'danger');
+        } else {
+            $json = json_encode($coef);
+            $pdo->prepare('INSERT INTO config (clave, valor) VALUES (?,?) ON DUPLICATE KEY UPDATE valor=?')
+                ->execute(['parciales_coef', $json, $json]);
+            flash('Parciales de la calculadora guardados.', 'success');
+        }
+    }
+    header('Location: /admin/config#parciales');
+    exit;
 }
 
 // --- POST: guardar ---
@@ -125,6 +147,7 @@ $finaData   = json_decode($configRows['fina_times']   ?? '{}', true) ?? [];
 $minData    = json_decode($configRows['minimas_rfen'] ?? '{}', true) ?? [];
 $edadesData  = array_merge($defaultEdades, json_decode($configRows['minimas_edats'] ?? '{}', true) ?? []);
 $equipacionHabilitada = equipacion_habilitada($pdo);
+$parcialesCoef = parciales_coef($pdo);
 
 // Helper: tiempo FINA formateado para un input
 function cfg_fina(array $data, string $prueba, string $sexo, string $piscina): string {
@@ -146,7 +169,7 @@ function cfg_min(array $data, string $prueba, string $piscina, string $sexo, str
 }
 
 render_header('Configuración', 'admin-config');
-render_admin_layout('config', function() use ($configRows, $finaData, $minData, $edadesData, $FINA_PRUEBAS, $MIN_PRUEBAS_BY_GROUP, $MIN_CATS, $temporadas, $equipacionHabilitada) {
+render_admin_layout('config', function() use ($configRows, $finaData, $minData, $edadesData, $FINA_PRUEBAS, $MIN_PRUEBAS_BY_GROUP, $MIN_CATS, $temporadas, $equipacionHabilitada, $parcialesCoef) {
 ?>
 
 <h1>Configuración</h1>
@@ -355,6 +378,88 @@ render_admin_layout('config', function() use ($configRows, $finaData, $minData, 
 
 </form>
 
+<!-- ========== Parciales calculadora ========== -->
+<form method="POST" id="parciales" class="card mb-6">
+  <?= csrf_field() ?>
+  <input type="hidden" name="accion" value="parciales">
+  <div class="card-header" style="flex-wrap:wrap;gap:12px;">
+    <div>
+      <h2 class="card-title"><i class="bi bi-stopwatch"></i> Parciales de la calculadora</h2>
+      <div class="form-hint" style="margin-top:4px;">
+        Parte del tiempo final que va a cada parcial (iguales para masculino y femenino).
+        50m: 2 parciales de 25m · 100m: 4 de 25m · 200m: 4 de 50m.
+      </div>
+    </div>
+  </div>
+
+  <div style="background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px;margin-bottom:16px;">
+    <div style="font-weight:600;font-size:14px;margin-bottom:8px;"><i class="bi bi-cloud-download"></i> Importar de World Aquatics</div>
+    <div class="form-hint" style="margin-bottom:10px;">
+      Calcula la media de finales y semifinales de los campeonatos elegidos y rellena la tabla
+      (no se guarda hasta pulsar «Guardar parciales»). Para 50m y 100m hacen falta campeonatos de
+      <strong>piscina corta</strong>: en piscina larga solo hay parciales cada 50m.
+    </div>
+    <div id="wa-comps" class="text-sm text-muted">
+      <button type="button" class="btn btn-secondary btn-sm" onclick="waCargarCompeticiones()">Ver campeonatos</button>
+    </div>
+    <div id="wa-acciones" style="display:none;margin-top:12px;align-items:center;gap:14px;flex-wrap:wrap;">
+      <span class="text-sm">Rellenar:</span>
+      <label class="text-sm"><input type="checkbox" id="wa-d50" style="width:auto;"> 50m</label>
+      <label class="text-sm"><input type="checkbox" id="wa-d100" checked style="width:auto;"> 100m</label>
+      <label class="text-sm"><input type="checkbox" id="wa-d200" checked style="width:auto;"> 200m</label>
+      <button type="button" class="btn btn-primary btn-sm" id="wa-btn" onclick="waImportar()">Importar</button>
+    </div>
+    <div id="wa-estado" class="text-sm" style="margin-top:10px;"></div>
+  </div>
+
+  <div class="table-wrapper">
+    <table class="config-table">
+      <thead>
+        <tr><th style="text-align:left;">Prueba</th><th>P1</th><th>P2</th><th>P3</th><th>P4</th><th>Suma</th><th>Datos</th></tr>
+      </thead>
+      <tbody>
+        <?php foreach (PARCIALES_PRUEBAS as $p): $vals = $parcialesCoef[$p]; ?>
+        <tr data-par-row="<?= e($p) ?>">
+          <td style="font-weight:600;"><?= e(format_prueba($p)) ?></td>
+          <?php for ($i = 0; $i < 4; $i++): ?>
+            <td>
+              <?php if (isset($vals[$i])): ?>
+                <input type="text" inputmode="decimal" class="config-input par-input" name="par[<?= e($p) ?>][<?= $i ?>]"
+                       value="<?= number_format($vals[$i], 3, '.', '') ?>" oninput="parSuma('<?= e($p) ?>')">
+              <?php endif; ?>
+            </td>
+          <?php endfor; ?>
+          <td class="par-suma text-sm" style="font-family:monospace;"></td>
+          <td class="par-n text-sm text-muted"></td>
+        </tr>
+        <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="d-flex gap-3" style="margin-top:16px;flex-wrap:wrap;">
+    <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg"></i> Guardar parciales</button>
+    <button type="button" class="btn btn-gray" onclick="parAbrirModal()">Restaurar valores por defecto</button>
+  </div>
+
+  <div id="modal-par-restaurar" class="modal-overlay" style="display:none;" onclick="if (event.target === this) parCerrarModal()">
+    <div class="modal-box" style="max-width:440px;" role="dialog" aria-modal="true" aria-labelledby="modal-par-titulo">
+      <div class="modal-header">
+        <h3 id="modal-par-titulo"><i class="bi bi-arrow-counterclockwise"></i> Restaurar parciales</h3>
+        <button type="button" class="modal-close" onclick="parCerrarModal()" aria-label="Cerrar">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0 0 8px;">Se borrarán los parciales guardados y la calculadora volverá a los valores por defecto.</p>
+        <p class="text-sm text-muted" style="margin:0;">50m: coeficientes del club · 100m y 200m: Mundial de piscina corta 2024.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gray" onclick="parCerrarModal()">Cancelar</button>
+        <button type="submit" name="restaurar" value="1" class="btn btn-danger"><i class="bi bi-arrow-counterclockwise"></i> Restaurar</button>
+      </div>
+    </div>
+  </div>
+</form>
+
 <style>
 .config-input {
   width: 78px;
@@ -398,6 +503,113 @@ function updateMinView() {
   });
   var target = document.getElementById('min-' + cat + '-' + _minActivePisc);
   if (target) target.style.display = '';
+}
+
+// ── Parciales ────────────────────────────────────────────────
+function parAbrirModal()  { document.getElementById('modal-par-restaurar').style.display = 'flex'; }
+function parCerrarModal() { document.getElementById('modal-par-restaurar').style.display = 'none'; }
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape') parCerrarModal(); });
+function parSuma(p) {
+  var row = document.querySelector('[data-par-row="' + p + '"]');
+  var total = 0;
+  row.querySelectorAll('.par-input').forEach(function(i) { total += parseFloat(i.value.replace(',', '.')) || 0; });
+  var cell = row.querySelector('.par-suma');
+  cell.textContent = total.toFixed(3);
+  cell.style.color = Math.abs(total - 1) > 0.02 ? 'var(--red)' : 'var(--green)';
+}
+document.querySelectorAll('[data-par-row]').forEach(function(r) { parSuma(r.dataset.parRow); });
+
+function waEstado(html, color) {
+  var el = document.getElementById('wa-estado');
+  el.innerHTML = html;
+  el.style.color = color || '';
+}
+
+async function waJson(qs) {
+  var r = await fetch('/admin/parciales_wa?' + qs, { credentials: 'same-origin' });
+  var data = await r.json().catch(function() { return { error: 'Respuesta no válida del servidor.' }; });
+  if (!r.ok || data.error) throw new Error(data.error || ('Error ' + r.status));
+  return data;
+}
+
+function escHtml(s) {
+  var d = document.createElement('div'); d.textContent = s; return d.innerHTML;
+}
+
+async function waCargarCompeticiones() {
+  var box = document.getElementById('wa-comps');
+  box.innerHTML = 'Cargando campeonatos…';
+  try {
+    var data = await waJson('accion=competiciones');
+    var marcado = false;
+    box.innerHTML = data.competiciones.map(function(c) {
+      // Por defecto: el campeonato de piscina corta más reciente
+      var chk = c.corta && !marcado; if (chk) marcado = true;
+      return '<label style="display:block;margin:3px 0;"><input type="checkbox" class="wa-comp" style="width:auto;" value="' + c.id + '"' + (chk ? ' checked' : '') + '> '
+        + escHtml(c.fecha) + ' · ' + escHtml(c.nombre)
+        + (c.corta ? ' <span class="badge badge-success">25m</span>' : '') + '</label>';
+    }).join('');
+    box.style.maxHeight = '220px'; box.style.overflowY = 'auto';
+    document.getElementById('wa-acciones').style.display = 'flex';
+  } catch (e) {
+    box.innerHTML = '<span style="color:var(--red)">' + escHtml(e.message) + '</span> '
+      + '<button type="button" class="btn btn-secondary btn-sm" onclick="waCargarCompeticiones()">Reintentar</button>';
+  }
+}
+
+async function waImportar() {
+  var comps = Array.from(document.querySelectorAll('.wa-comp:checked')).map(function(c) { return c.value; });
+  var dists = ['50', '100', '200'].filter(function(d) { return document.getElementById('wa-d' + d).checked; });
+  if (!comps.length) { waEstado('Elige al menos un campeonato.', 'var(--red)'); return; }
+  if (!dists.length) { waEstado('Elige qué distancias rellenar.', 'var(--red)'); return; }
+
+  var btn = document.getElementById('wa-btn');
+  btn.disabled = true;
+  var sumas = {}, fallos = [];
+  try {
+    var pruebas = [];
+    for (var i = 0; i < comps.length; i++) {
+      waEstado('Leyendo pruebas del campeonato ' + (i + 1) + ' de ' + comps.length + '…');
+      try {
+        var d = await waJson('accion=pruebas&comp=' + encodeURIComponent(comps[i]));
+        pruebas = pruebas.concat(d.pruebas.filter(function(p) { return dists.indexOf(String(parseInt(p.prueba))) !== -1; }));
+      } catch (e) { fallos.push('campeonato ' + comps[i]); }
+    }
+    for (var j = 0; j < pruebas.length; j++) {
+      var p = pruebas[j];
+      waEstado('Descargando ' + (j + 1) + ' de ' + pruebas.length + ': ' + escHtml(p.nombre) + '…');
+      try {
+        var m = await waJson('accion=muestras&id=' + encodeURIComponent(p.id) + '&prueba=' + encodeURIComponent(p.prueba));
+        m.muestras.forEach(function(arr) {
+          var s = sumas[p.prueba] || (sumas[p.prueba] = { n: 0, tot: arr.map(function() { return 0; }) });
+          if (arr.length !== s.tot.length) return;
+          s.n++;
+          arr.forEach(function(v, k) { s.tot[k] += v; });
+        });
+      } catch (e) { fallos.push(p.nombre); }
+    }
+
+    var rellenas = 0;
+    document.querySelectorAll('[data-par-row]').forEach(function(row) {
+      var key = row.dataset.parRow;
+      if (dists.indexOf(String(parseInt(key))) === -1) return;
+      var nCell = row.querySelector('.par-n');
+      var s = sumas[key];
+      if (!s || !s.n) { nCell.textContent = 'sin datos'; nCell.style.color = 'var(--red)'; return; }
+      var inputs = row.querySelectorAll('.par-input');
+      if (inputs.length !== s.tot.length) return;
+      inputs.forEach(function(inp, k) { inp.value = (s.tot[k] / s.n).toFixed(3); inp.style.background = '#fffbe6'; });
+      nCell.textContent = s.n + ' nadadores'; nCell.style.color = '';
+      parSuma(key);
+      rellenas++;
+    });
+
+    var msg = rellenas + ' pruebas rellenadas (en amarillo). Revisa y pulsa «Guardar parciales».';
+    if (fallos.length) msg += '<br><span style="color:var(--red)">Sin respuesta de World Aquatics en: ' + escHtml(fallos.join(', ')) + '. Puedes volver a importar.</span>';
+    waEstado(msg, rellenas ? 'var(--green)' : 'var(--red)');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function showMinPisc(pisc) {
