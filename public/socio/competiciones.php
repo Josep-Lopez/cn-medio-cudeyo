@@ -7,24 +7,7 @@ require_once dirname(__DIR__, 2) . '/includes/competicion_entrenador.php';
 require_login();
 $user = current_user();
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'comentar_prueba') {
-    csrf_verify();
-    $insc = obtener_inscripcion($pdo, (int)($_POST['inscripcion_id'] ?? 0));
-    // Solo en sus propias pruebas
-    if (!$insc || (int)$insc['user_id'] !== (int)$user['id']) {
-        flash('No tienes acceso a esta prueba.', 'danger');
-        header('Location: /socio/competiciones');
-        exit;
-    }
-    try {
-        agregar_comentario_prueba($pdo, (int)$insc['id'], (int)$user['id'], $_POST['contenido'] ?? '');
-        flash('Comentario añadido.', 'success');
-    } catch (Throwable $ex) {
-        flash('Error: ' . $ex->getMessage(), 'danger');
-    }
-    header('Location: /socio/competiciones?abrir=' . (int)$insc['id'] . '#i' . (int)$insc['id']);
-    exit;
-}
+// Deportistas no pueden comentar pruebas (solo lectura)
 
 $tiempos = listar_tiempos_socio($pdo, (int)$user['id']);
 $convocatorias = listar_convocatorias_socio($pdo, (int)$user['id']);
@@ -124,8 +107,8 @@ render_header('Mis competiciones', 'socio-competiciones');
                       <td colspan="4" class="ce-detalle">
                         <?php if ($estadoObj !== null): ?><div class="ce-objetivo"><?= render_ce_objetivo($p, $estadoObj) ?></div><?php endif; ?>
                         <details <?= $hilo || $abrir === (int)$p['id'] ? 'open' : '' ?>>
-                          <summary><i class="bi bi-chat"></i> <?= $hilo ? 'Comentarios (' . count($hilo) . ')' : 'Comentar' ?></summary>
-                          <?php render_ce_hilo($hilo, '/socio/competiciones', ['accion' => 'comentar_prueba', 'inscripcion_id' => (int)$p['id']], $nuevos[(int)$p['id']] ?? null); ?>
+                          <summary><i class="bi bi-chat"></i> <?= $hilo ? 'Comentarios (' . count($hilo) . ')' : 'Comentarios (0)' ?></summary>
+                          <?php render_ce_hilo($hilo, '/socio/competiciones', ['accion' => 'comentar_prueba', 'inscripcion_id' => (int)$p['id']], $nuevos[(int)$p['id']] ?? null, true); ?>
                         </details>
                       </td>
                     </tr>

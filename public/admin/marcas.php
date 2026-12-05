@@ -265,7 +265,7 @@ render_admin_layout('marcas', function() use ($PRUEBAS, $selectedUserId, $select
                     <span style="font-size:11px;background:#f3f4f6;color:#6b7280;border-radius:4px;padding:1px 6px;margin-left:4px;">parcial</span>
                   <?php endif; ?>
                 </td>
-                <td><span class="mark-time"><?= e($marca['tiempo']) ?></span><?= $marca['es_parcial'] ? '' : render_minima_badge($minimas_datos, $marca, $selected_user['sexo'] ?? null, $selected_user['fecha_nacimiento'] ?? null) ?></td>
+                <td><span class="mark-time"><?= e($marca['tiempo']) ?></span><?= $marca['es_parcial'] ? '' : render_minima_badge($minimas_datos, $marca, $selected_user['sexo'] ?? null, $selected_user['fecha_nacimiento'] ?? null, $selected_user['liga'] ?? null) ?></td>
                 <td class="text-sm text-muted"><?= e($marca['lugar'] ?? '') ?></td>
                 <td class="text-sm text-muted"><?= date('d/m/Y', strtotime($marca['fecha_marca'])) ?></td>
                 <td>

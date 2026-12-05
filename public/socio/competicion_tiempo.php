@@ -8,20 +8,7 @@ require_login();
 $user = current_user();
 $id = (int)($_GET['id'] ?? 0);
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'comentar') {
-    csrf_verify();
-    $t = obtener_tiempo_entrenador($pdo, $id);
-    if ($t && puede_ver_tiempo_socio($t, $user)) {
-        try {
-            agregar_comentario_tiempo($pdo, $id, (int)$user['id'], $_POST['contenido'] ?? '');
-            flash('Comentario añadido.', 'success');
-        } catch (Throwable $ex) {
-            flash('Error: ' . $ex->getMessage(), 'danger');
-        }
-    }
-    header('Location: /socio/competicion_tiempo?id=' . $id);
-    exit;
-}
+// Deportistas no pueden comentar tiempos (solo lectura)
 
 $tiempo = obtener_tiempo_entrenador($pdo, $id);
 $autorizado = $tiempo && puede_ver_tiempo_socio($tiempo, $user);
@@ -73,14 +60,7 @@ render_header('Tiempo de competición', 'socio-competiciones');
         <p class="text-muted">Sin comentarios.</p>
       <?php endif; ?>
 
-      <form method="POST" action="/socio/competicion_tiempo?id=<?= (int)$tiempo['id'] ?>" style="margin-top:16px;">
-        <?= csrf_field() ?>
-        <input type="hidden" name="accion" value="comentar">
-        <div class="form-group">
-          <textarea name="contenido" class="form-control" rows="3" placeholder="Escribe un comentario…" required></textarea>
-        </div>
-        <button type="submit" class="btn btn-primary btn-sm">Comentar</button>
-      </form>
+      <!-- Comentarios solo lectura para deportistas -->
     </div>
   <?php endif; ?>
 </main>

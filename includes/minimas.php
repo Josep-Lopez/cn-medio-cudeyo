@@ -46,8 +46,9 @@ function minima_para(array $datos, string $prueba, string $piscina, ?string $sex
 }
 
 // Badge HTML con el % (mínima / marca × 100). >=100% = mínima conseguida.
-function render_minima_badge(array $datos, array $marca, ?string $sexo, ?string $fecha_nacimiento): string
+function render_minima_badge(array $datos, array $marca, ?string $sexo, ?string $fecha_nacimiento, ?string $liga = null): string
 {
+    if ($liga === 'master') return '';
     $tiempo = (float)($marca['tiempo_seg'] ?? 0);
     if ($tiempo <= 0) return '';
     $edad = edad_deportiva($marca['fecha_marca'] ?? null, $fecha_nacimiento);

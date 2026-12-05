@@ -590,6 +590,7 @@ function ce_minimas_nadador(PDO $pdo, array $comp, array $nadador, string $prueb
 // Estado de la marca de inscripción frente a la mínima de su piscina, o null si no hay mínima.
 function ce_estado_minima(PDO $pdo, array $comp, array $nadador, array $fila): ?array
 {
+    if (($nadador['liga'] ?? '') === 'master') return null;
     $minimas = ce_minimas_nadador($pdo, $comp, $nadador, $fila['prueba']);
     if (!$minimas) return null;
     if (empty($fila['marca_seg']) || !isset($minimas[$fila['marca_piscina']])) {
@@ -1009,21 +1010,22 @@ function agregar_comentario_prueba(PDO $pdo, int $inscripcion_id, int $user_id, 
 
 // Hilo de una prueba con su formulario ($campos: inputs ocultos, $action: URL destino).
 // $vistoHasta: último comentario leído, para marcar los «Nuevo»; null = nada nuevo.
-function render_ce_hilo(array $comentarios, string $action, array $campos, ?int $vistoHasta = null): void
+function render_ce_hilo(array $comentarios, string $action, array $campos, ?int $vistoHasta = null, bool $readonly = false): void
 {
     foreach ($comentarios as $c): ?>
   <div class="ce-comentario">
     <div class="text-sm"><strong><?= e($c['autor_nombre']) ?></strong> <span class="text-muted">· <?= date('d/m/Y H:i', strtotime($c['created_at'])) ?></span><?php if ($vistoHasta !== null && (int)$c['id'] > $vistoHasta && (int)$c['user_id'] !== (int)current_user()['id']): ?> <span class="badge badge-blue">Nuevo</span><?php endif; ?></div>
     <div class="ce-comentario__texto"><?= e($c['contenido']) ?></div>
   </div>
-<?php endforeach; ?>
+<?php endforeach;
+    if (!$readonly): ?>
   <form method="POST" action="<?= e($action) ?>" class="ce-comentar">
     <?= csrf_field() ?>
     <?php foreach ($campos as $k => $v): ?><input type="hidden" name="<?= e($k) ?>" value="<?= e((string)$v) ?>"><?php endforeach; ?>
     <textarea name="contenido" class="form-control" rows="2" maxlength="2000" placeholder="Escribe un comentario…" aria-label="Comentario" required></textarea>
     <button type="submit" class="btn btn-gray btn-sm">Comentar</button>
   </form>
-<?php
+<?php endif;
 }
 
 // ─── Vista del nadador ───────────────────────────────────────────────────────
