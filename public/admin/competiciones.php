@@ -178,6 +178,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash('Relevo eliminado.', 'success');
                 ce_volver($competicionId, 'relevos');
 
+            case 'programa_agregar':
+                agregar_programa($pdo, $competicionId, $_POST['prueba'] ?? '', $_POST['sexo'] ?? '');
+                flash('Prueba añadida al programa.', 'success');
+                ce_volver($competicionId, 'series');
+
+            case 'programa_rellenar':
+                $n = rellenar_programa_inscritas($pdo, $competicionId);
+                flash($n ? "$n prueba(s) añadidas al programa." : 'Todas las pruebas inscritas ya están en el programa.', $n ? 'success' : 'info');
+                ce_volver($competicionId, 'series');
+
+            case 'programa_quitar':
+                quitar_programa($pdo, $competicionId, (int)($_POST['programa_id'] ?? 0));
+                flash('Prueba quitada del programa.', 'success');
+                ce_volver($competicionId, 'series');
+
+            case 'programa_subir':
+                mover_programa($pdo, $competicionId, (int)($_POST['programa_id'] ?? 0), -1);
+                ce_volver($competicionId, 'series');
+
+            case 'programa_bajar':
+                mover_programa($pdo, $competicionId, (int)($_POST['programa_id'] ?? 0), 1);
+                ce_volver($competicionId, 'series');
+
+            case 'generar_series':
+                $n = generar_series($pdo, $competicionId);
+                flash("Series generadas ($n nadadores).", 'success');
+                ce_volver($competicionId, 'series');
+
             case 'agregar_tiempo':
                 $tiempoId = agregar_tiempo_entrenador($pdo, [
                     'competicion_id' => $competicionId,
@@ -224,6 +252,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'editar' => 'datos',
             'guardar_minimas', 'eliminar_minimas' => 'minimas',
             'guardar_relevo', 'eliminar_relevo', 'resultado_relevo' => 'relevos',
+            'programa_agregar', 'programa_rellenar', 'programa_quitar', 'programa_subir', 'programa_bajar', 'generar_series' => 'series',
             'agregar_tiempo', 'eliminar_tiempo', 'importar_rfen' => 'resultados',
             default => 'convocatoria',
         };
@@ -312,10 +341,10 @@ function ce_buscador(string $selector, string $placeholder = 'Buscar deportista�
 }
 
 // Botón de borrado con modal de confirmación propio (ver JS al final)
-function ce_form_borrar(int $compId, string $accion, array $campos, string $mensaje, string $texto = '×', string $clase = 'ce-x'): void
+function ce_form_borrar(int $compId, string $accion, array $campos, string $mensaje, string $texto = '×', string $clase = 'ce-x', string $confirmar = 'Eliminar'): void
 {
 ?>
-<form method="POST" action="/admin/competiciones" class="js-confirm" data-msg="<?= e($mensaje) ?>" style="display:inline;">
+<form method="POST" action="/admin/competiciones" class="js-confirm" data-msg="<?= e($mensaje) ?>" data-btn="<?= e($confirmar) ?>" style="display:inline;">
   <?= csrf_field() ?>
   <input type="hidden" name="accion" value="<?= e($accion) ?>">
   <input type="hidden" name="competicion_id" value="<?= $compId ?>">
@@ -407,7 +436,7 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
       <?php endif; ?>
     <?php else: ?>
       <span class="ce-badge ce-badge--ok">Publicada el <?= date('d/m/Y H:i', strtotime($comp['convocatoria_publicada_at'])) ?></span>
-      <?php ce_form_borrar($cid, 'despublicar_convocatoria', [], '¿Ocultar la convocatoria? Los nadadores dejarán de verla hasta que la vuelvas a publicar.', '<i class="bi bi-eye-slash"></i> Ocultar', 'btn btn-gray btn-sm'); ?>
+      <?php ce_form_borrar($cid, 'despublicar_convocatoria', [], '¿Ocultar la convocatoria? Los nadadores dejarán de verla hasta que la vuelvas a publicar.', '<i class="bi bi-eye-slash"></i> Ocultar', 'btn btn-gray btn-sm', 'Ocultar'); ?>
     <?php endif; ?>
   </div>
 </div>
@@ -612,47 +641,141 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
 <?php endif; ?>
 
 <?php elseif ($tab === 'series'):
-        $seriesData = generar_series($pdo, $comp, $convocados, $inscripciones);
+        $programa = listar_series($pdo, $cid);
+        $fuera = pruebas_inscritas_fuera_programa($pdo, $cid);
+        $seriesGeneradas = !empty($comp['series_generadas_at']);
 ?>
-<?php if (!$convocados): ?>
-  <div class="card text-center" style="padding:32px;"><p class="text-muted">Todavía no hay nadadores convocados.</p></div>
-<?php elseif (!$seriesData): ?>
-  <div class="card text-center" style="padding:32px;"><p class="text-muted">No hay pruebas inscritas. Añade pruebas a los nadadores en la pestaña Convocatoria.</p></div>
+<div class="card mb-6 ce-no-print" style="padding:20px;">
+  <h3 class="ce-series-titulo" style="margin-bottom:14px;">Programa de pruebas</h3>
+  <?php if (!$programa): ?>
+    <p class="text-muted text-sm">Define el orden de las pruebas y si son masculinas o femeninas.</p>
+  <?php else: ?>
+  <table class="ce-pruebas mb-4">
+    <thead><tr><th>#</th><th>Prueba</th><th>Sexo</th><th></th></tr></thead>
+    <tbody>
+    <?php $pos = 0; foreach ($programa as $fila): $pos++; $sexoLabel = $fila['sexo'] === 'F' ? 'Femenino' : 'Masculino'; ?>
+      <tr>
+        <td class="text-muted"><?= $pos ?></td>
+        <td><?= e(format_prueba($fila['prueba'])) ?></td>
+        <td><?= $sexoLabel ?></td>
+        <td style="text-align:right;white-space:nowrap;">
+          <?php if ($pos > 1): ?>
+          <form method="POST" action="/admin/competiciones" style="display:inline;">
+            <?= csrf_field() ?>
+            <input type="hidden" name="accion" value="programa_subir">
+            <input type="hidden" name="competicion_id" value="<?= $cid ?>">
+            <input type="hidden" name="programa_id" value="<?= (int)$fila['id'] ?>">
+            <button type="submit" class="ce-x" title="Subir"><i class="bi bi-arrow-up"></i></button>
+          </form>
+          <?php endif; ?>
+          <?php if ($pos < count($programa)): ?>
+          <form method="POST" action="/admin/competiciones" style="display:inline;">
+            <?= csrf_field() ?>
+            <input type="hidden" name="accion" value="programa_bajar">
+            <input type="hidden" name="competicion_id" value="<?= $cid ?>">
+            <input type="hidden" name="programa_id" value="<?= (int)$fila['id'] ?>">
+            <button type="submit" class="ce-x" title="Bajar"><i class="bi bi-arrow-down"></i></button>
+          </form>
+          <?php endif; ?>
+          <?php ce_form_borrar($cid, 'programa_quitar', ['programa_id' => (int)$fila['id']], '¿Quitar ' . format_prueba($fila['prueba']) . ' ' . $sexoLabel . ' del programa? Se borrarán sus series.'); ?>
+        </td>
+      </tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+  <form method="POST" action="/admin/competiciones" class="d-flex gap-2 flex-wrap mb-4" style="align-items:flex-end;">
+    <?= csrf_field() ?>
+    <input type="hidden" name="accion" value="programa_agregar">
+    <input type="hidden" name="competicion_id" value="<?= $cid ?>">
+    <div class="form-group" style="margin:0;min-width:160px;">
+      <label class="form-label">Prueba</label>
+      <select name="prueba" class="form-control">
+        <?php foreach (CE_PRUEBAS as $p): ?><option value="<?= $p ?>"><?= e(format_prueba($p)) ?></option><?php endforeach; ?>
+      </select>
+    </div>
+    <div class="form-group" style="margin:0;min-width:130px;">
+      <label class="form-label">Sexo</label>
+      <select name="sexo" class="form-control">
+        <option value="F">Femenino</option>
+        <option value="M">Masculino</option>
+      </select>
+    </div>
+    <button type="submit" class="btn btn-primary btn-sm">Añadir</button>
+  </form>
+  <form method="POST" action="/admin/competiciones">
+    <?= csrf_field() ?>
+    <input type="hidden" name="accion" value="programa_rellenar">
+    <input type="hidden" name="competicion_id" value="<?= $cid ?>">
+    <button type="submit" class="btn btn-gray btn-sm">Añadir las pruebas inscritas</button>
+  </form>
+  <?php if ($fuera): ?>
+    <p class="text-sm" style="color:#a16207;margin:12px 0 0;">Pruebas con inscritos que no están en el programa:
+      <?= e(implode(', ', array_map(fn($f) => format_prueba($f['prueba']) . ' ' . $f['sexo'] . ' (' . $f['n'] . ')', $fuera))) ?>
+    </p>
+  <?php endif; ?>
+</div>
+
+<div class="ce-barra ce-no-print">
+  <span class="text-muted text-sm"><?= CE_CALLES ?> calles por serie · la última serie va llena<?php if ($seriesGeneradas): ?> · Generadas el <?= date('d/m/Y H:i', strtotime($comp['series_generadas_at'])) ?><?php endif; ?></span>
+  <div class="d-flex gap-2 flex-wrap">
+    <?php if ($seriesGeneradas): ?>
+    <form method="POST" action="/admin/competiciones" class="js-confirm" data-msg="Se volverán a generar todas las series con las inscripciones actuales. ¿Continuar?" data-btn="Generar">
+      <?= csrf_field() ?>
+      <input type="hidden" name="accion" value="generar_series">
+      <input type="hidden" name="competicion_id" value="<?= $cid ?>">
+      <button type="submit" class="btn btn-primary btn-sm" <?= $programa ? '' : 'disabled' ?>><i class="bi bi-list-ol"></i> Generar series</button>
+    </form>
+    <button type="button" class="btn btn-gray btn-sm" onclick="window.print()"><i class="bi bi-printer"></i> Imprimir</button>
+    <?php else: ?>
+    <form method="POST" action="/admin/competiciones">
+      <?= csrf_field() ?>
+      <input type="hidden" name="accion" value="generar_series">
+      <input type="hidden" name="competicion_id" value="<?= $cid ?>">
+      <button type="submit" class="btn btn-primary btn-sm" <?= $programa ? '' : 'disabled' ?>><i class="bi bi-list-ol"></i> Generar series</button>
+    </form>
+    <?php endif; ?>
+  </div>
+</div>
+
+<?php if (!$seriesGeneradas): ?>
+  <div class="card text-center" style="padding:32px;"><p class="text-muted">Aún no se han generado las series. Pulsa «Generar series».</p></div>
 <?php else: ?>
 <div class="ce-series-print-header">
   <h2><?= e($comp['nombre']) ?></h2>
   <p><?= date('d/m/Y', strtotime($comp['fecha'])) ?><?php if ($comp['lugar']): ?> — <?= e($comp['lugar']) ?><?php endif; ?> · Piscina <?= e($comp['piscina']) ?></p>
 </div>
-<div class="ce-barra" style="margin-bottom:16px;">
-  <span class="text-muted text-sm"><?= CE_CALLES ?> calles por serie · Ordenadas de más lento a más rápido</span>
-  <button type="button" class="btn btn-gray btn-sm" onclick="window.print()"><i class="bi bi-printer"></i> Imprimir</button>
-</div>
 <div class="ce-series-list">
 <?php
     $numEvento = 0;
-    foreach ($seriesData as $bloque):
+    foreach ($programa as $bloque):
         $numEvento++;
         $sexoLabel = $bloque['sexo'] === 'F' ? 'Femenino' : 'Masculino';
+        $numSeries = count($bloque['series']);
 ?>
   <div class="card ce-series-bloque">
     <h3 class="ce-series-titulo"><?= $numEvento ?>. <?= e(format_prueba($bloque['prueba'])) ?> — <?= $sexoLabel ?></h3>
-    <?php foreach ($bloque['series'] as $idx => $serie): ?>
-    <div class="ce-serie">
-      <div class="ce-serie__head">Serie <?= $idx + 1 ?> de <?= count($bloque['series']) ?></div>
-      <table class="ce-serie__tabla">
-        <thead><tr><th>Calle</th><th>Nadador</th><th>Marca</th></tr></thead>
-        <tbody>
-        <?php foreach ($serie as $pos => $nad): ?>
-          <tr>
-            <td class="ce-serie__calle"><?= $pos + 1 ?></td>
-            <td><?= e($nad['nombre']) ?> <span class="text-muted text-sm"><?= $nad['liga'] ? e(format_liga($nad['liga'])) : '' ?></span></td>
-            <td class="ce-serie__marca"><?= $nad['marca_tiempo'] ? e($nad['marca_tiempo']) : '<span class="text-muted">S/M</span>' ?></td>
-          </tr>
-        <?php endforeach; ?>
-        </tbody>
-      </table>
-    </div>
-    <?php endforeach; ?>
+    <?php if (!$bloque['series']): ?>
+      <p class="text-muted text-sm">Sin nadadores inscritos.</p>
+    <?php else: ?>
+      <?php foreach ($bloque['series'] as $numSerie => $serie): ?>
+      <div class="ce-serie">
+        <div class="ce-serie__head">Serie <?= (int)$numSerie ?> de <?= $numSeries ?></div>
+        <table class="ce-serie__tabla">
+          <thead><tr><th>Calle</th><th>Nadador</th><th>Marca</th></tr></thead>
+          <tbody>
+          <?php foreach ($serie as $nad): ?>
+            <tr>
+              <td class="ce-serie__calle"><?= (int)$nad['calle'] ?></td>
+              <td><?= e($nad['nombre']) ?> <span class="text-muted text-sm"><?= $nad['liga'] ? e(format_liga($nad['liga'])) : '' ?></span></td>
+              <td class="ce-serie__marca"><?= $nad['marca_tiempo'] ? e($nad['marca_tiempo']) : '<span class="text-muted">S/M</span>' ?></td>
+            </tr>
+          <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+      <?php endforeach; ?>
+    <?php endif; ?>
   </div>
 <?php endforeach; ?>
 </div>
@@ -1057,6 +1180,7 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
       ev.preventDefault();
       pendiente = f;
       document.getElementById('ce-modal-msg').textContent = f.dataset.msg;
+      document.getElementById('ce-modal-si').textContent = f.dataset.btn || 'Eliminar';
       modal.hidden = false;
     });
   });

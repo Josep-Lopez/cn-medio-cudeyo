@@ -739,48 +739,221 @@ function ce_rango_anios(?int $desde, ?int $hasta): string
 
 const CE_CALLES = 3;
 
-function generar_series(PDO $pdo, array $comp, array $convocados, array $inscripciones): array
+function ce_validar_programa(string $prueba, string $sexo): void
 {
-    $porId = [];
-    foreach ($convocados as $n) $porId[(int)$n['id']] = $n;
+    if (!in_array($prueba, CE_PRUEBAS, true)) throw new InvalidArgumentException('Prueba no válida');
+    if (!in_array($sexo, ['M', 'F'], true)) throw new InvalidArgumentException('Sexo no válido');
+}
 
-    $grupos = [];
-    foreach ($inscripciones as $uid => $pruebas) {
-        if (!isset($porId[$uid])) continue;
-        $sexo = $porId[$uid]['sexo'];
-        foreach ($pruebas as $prueba => $fila) {
-            $grupos[$prueba][$sexo][] = [
-                'uid' => $uid,
-                'nombre' => $porId[$uid]['nombre'],
-                'sexo' => $sexo,
-                'liga' => $porId[$uid]['liga'] ?? '',
-                'marca_tiempo' => $fila['marca_tiempo'],
-                'marca_seg' => $fila['marca_seg'] ? (float)$fila['marca_seg'] : null,
-            ];
-        }
-    }
+function listar_programa(PDO $pdo, int $competicion_id): array
+{
+    $stmt = $pdo->prepare('SELECT * FROM competicion_entrenador_programa WHERE competicion_id = ? ORDER BY orden, id');
+    $stmt->execute([$competicion_id]);
+    return $stmt->fetchAll();
+}
 
-    $series = [];
+function agregar_programa(PDO $pdo, int $competicion_id, string $prueba, string $sexo): void
+{
+    ce_validar_programa($prueba, $sexo);
+    $stmt = $pdo->prepare('SELECT id FROM competicion_entrenador_programa WHERE competicion_id = ? AND prueba = ? AND sexo = ?');
+    $stmt->execute([$competicion_id, $prueba, $sexo]);
+    if ($stmt->fetch()) throw new InvalidArgumentException('Esa prueba ya está en el programa');
+    $pdo->prepare('
+        INSERT INTO competicion_entrenador_programa (competicion_id, orden, prueba, sexo)
+        SELECT ?, COALESCE(MAX(orden), 0) + 1, ?, ? FROM competicion_entrenador_programa WHERE competicion_id = ?
+    ')->execute([$competicion_id, $prueba, $sexo, $competicion_id]);
+}
+
+function rellenar_programa_inscritas(PDO $pdo, int $competicion_id): int
+{
+    $stmt = $pdo->prepare('
+        SELECT DISTINCT p.prueba, u.sexo
+        FROM competicion_entrenador_pruebas p
+        JOIN users u ON u.id = p.user_id
+        WHERE p.competicion_id = ?
+    ');
+    $stmt->execute([$competicion_id]);
+    $tienen = [];
+    foreach ($stmt->fetchAll() as $r) $tienen[$r['prueba'] . '|' . $r['sexo']] = true;
+    $existentes = [];
+    foreach (listar_programa($pdo, $competicion_id) as $fila) $existentes[$fila['prueba'] . '|' . $fila['sexo']] = true;
+
+    $n = 0;
     foreach (CE_PRUEBAS as $prueba) {
-        if (!isset($grupos[$prueba])) continue;
-        foreach (['M', 'F'] as $sexo) {
-            if (empty($grupos[$prueba][$sexo])) continue;
-            $nadadores = $grupos[$prueba][$sexo];
-            usort($nadadores, function ($a, $b) {
-                if ($a['marca_seg'] === null && $b['marca_seg'] === null) return 0;
-                if ($a['marca_seg'] === null) return -1;
-                if ($b['marca_seg'] === null) return 1;
-                return $b['marca_seg'] <=> $a['marca_seg'];
-            });
-            $chunks = array_chunk($nadadores, CE_CALLES);
-            $series[] = [
-                'prueba' => $prueba,
-                'sexo' => $sexo,
-                'series' => $chunks,
-            ];
+        foreach (['F', 'M'] as $sexo) {
+            $k = $prueba . '|' . $sexo;
+            if (isset($tienen[$k]) && !isset($existentes[$k])) {
+                agregar_programa($pdo, $competicion_id, $prueba, $sexo);
+                $existentes[$k] = true;
+                $n++;
+            }
         }
     }
-    return $series;
+    return $n;
+}
+
+function quitar_programa(PDO $pdo, int $competicion_id, int $programa_id): void
+{
+    $pdo->prepare('DELETE FROM competicion_entrenador_programa WHERE id = ? AND competicion_id = ?')
+        ->execute([$programa_id, $competicion_id]);
+}
+
+function mover_programa(PDO $pdo, int $competicion_id, int $programa_id, int $direccion): void
+{
+    $stmt = $pdo->prepare('SELECT id, orden FROM competicion_entrenador_programa WHERE id = ? AND competicion_id = ?');
+    $stmt->execute([$programa_id, $competicion_id]);
+    $actual = $stmt->fetch();
+    if (!$actual) return;
+
+    $op = $direccion < 0 ? '<' : '>';
+    $orden = $direccion < 0 ? 'DESC' : 'ASC';
+    $stmt = $pdo->prepare("
+        SELECT id, orden FROM competicion_entrenador_programa
+        WHERE competicion_id = ? AND orden $op ?
+        ORDER BY orden $orden LIMIT 1
+    ");
+    $stmt->execute([$competicion_id, $actual['orden']]);
+    $vecino = $stmt->fetch();
+    if (!$vecino) return;
+
+    $pdo->beginTransaction();
+    try {
+        $upd = $pdo->prepare('UPDATE competicion_entrenador_programa SET orden = ? WHERE id = ?');
+        $upd->execute([$vecino['orden'], $actual['id']]);
+        $upd->execute([$actual['orden'], $vecino['id']]);
+        $pdo->commit();
+    } catch (Throwable $ex) {
+        $pdo->rollBack();
+        throw $ex;
+    }
+}
+
+function generar_series(PDO $pdo, int $competicion_id): int
+{
+    $programa = listar_programa($pdo, $competicion_id);
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('
+            DELETE s FROM competicion_entrenador_series s
+            JOIN competicion_entrenador_programa p ON p.id = s.programa_id
+            WHERE p.competicion_id = ?
+        ')->execute([$competicion_id]);
+
+        $ins = $pdo->prepare('
+            INSERT INTO competicion_entrenador_series (programa_id, serie, calle, user_id, marca_tiempo, marca_seg)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ');
+        $sel = $pdo->prepare('
+            SELECT u.id, u.nombre, u.liga, p.marca_tiempo, p.marca_seg
+            FROM competicion_entrenador_pruebas p
+            JOIN competicion_entrenador_convocados c
+              ON c.competicion_id = p.competicion_id AND c.user_id = p.user_id
+            JOIN users u ON u.id = p.user_id
+            WHERE p.competicion_id = ? AND p.prueba = ? AND u.sexo = ?
+        ');
+
+        $total = 0;
+        foreach ($programa as $fila) {
+            $sel->execute([$competicion_id, $fila['prueba'], $fila['sexo']]);
+            $nadadores = $sel->fetchAll();
+            $n = count($nadadores);
+            if ($n === 0) continue;
+
+            usort($nadadores, function ($a, $b) {
+                $sa = $a['marca_seg'] !== null ? (float)$a['marca_seg'] : null;
+                $sb = $b['marca_seg'] !== null ? (float)$b['marca_seg'] : null;
+                if ($sa === null && $sb === null) return strcmp($a['nombre'], $b['nombre']);
+                if ($sa === null) return -1;
+                if ($sb === null) return 1;
+                return $sb <=> $sa;
+            });
+
+            $numSeries = (int)ceil($n / CE_CALLES);
+            $rapidosPrimero = array_reverse($nadadores);
+            $grupos = array_chunk($rapidosPrimero, CE_CALLES);
+            foreach ($grupos as $k => $g) {
+                $serie = $numSeries - $k;
+                foreach (array_values(array_reverse($g)) as $i => $nad) {
+                    $ins->execute([
+                        (int)$fila['id'], $serie, $i + 1, (int)$nad['id'],
+                        $nad['marca_tiempo'],
+                        $nad['marca_seg'] !== null ? (float)$nad['marca_seg'] : null,
+                    ]);
+                    $total++;
+                }
+            }
+        }
+
+        $pdo->prepare('UPDATE competicion_entrenador SET series_generadas_at = NOW() WHERE id = ?')->execute([$competicion_id]);
+        $pdo->commit();
+    } catch (Throwable $ex) {
+        $pdo->rollBack();
+        throw $ex;
+    }
+    return $total;
+}
+
+function listar_series(PDO $pdo, int $competicion_id): array
+{
+    $programa = listar_programa($pdo, $competicion_id);
+    if (!$programa) return [];
+
+    $ids = array_column($programa, 'id');
+    $in = implode(',', array_fill(0, count($ids), '?'));
+    $stmt = $pdo->prepare("
+        SELECT s.*, u.nombre, u.liga
+        FROM competicion_entrenador_series s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.programa_id IN ($in)
+        ORDER BY s.serie, s.calle
+    ");
+    $stmt->execute($ids);
+
+    $porPrograma = [];
+    foreach ($stmt->fetchAll() as $r) {
+        $porPrograma[(int)$r['programa_id']][(int)$r['serie']][] = [
+            'calle' => (int)$r['calle'],
+            'user_id' => (int)$r['user_id'],
+            'nombre' => $r['nombre'],
+            'liga' => $r['liga'],
+            'marca_tiempo' => $r['marca_tiempo'],
+        ];
+    }
+
+    foreach ($programa as &$fila) {
+        $fila['series'] = $porPrograma[(int)$fila['id']] ?? [];
+        ksort($fila['series']);
+    }
+    unset($fila);
+    return $programa;
+}
+
+function pruebas_inscritas_fuera_programa(PDO $pdo, int $competicion_id): array
+{
+    $stmt = $pdo->prepare('
+        SELECT p.prueba, u.sexo, COUNT(*) AS n
+        FROM competicion_entrenador_pruebas p
+        JOIN users u ON u.id = p.user_id
+        WHERE p.competicion_id = ?
+        GROUP BY p.prueba, u.sexo
+    ');
+    $stmt->execute([$competicion_id]);
+    $inscritas = [];
+    foreach ($stmt->fetchAll() as $r) $inscritas[$r['prueba'] . '|' . $r['sexo']] = (int)$r['n'];
+
+    $programa = [];
+    foreach (listar_programa($pdo, $competicion_id) as $fila) $programa[$fila['prueba'] . '|' . $fila['sexo']] = true;
+
+    $fuera = [];
+    foreach (CE_PRUEBAS as $prueba) {
+        foreach (['F', 'M'] as $sexo) {
+            $k = $prueba . '|' . $sexo;
+            if (isset($inscritas[$k]) && !isset($programa[$k])) {
+                $fuera[] = ['prueba' => $prueba, 'sexo' => $sexo, 'n' => $inscritas[$k]];
+            }
+        }
+    }
+    return $fuera;
 }
 
 // ─── Relevos ─────────────────────────────────────────────────────────────────

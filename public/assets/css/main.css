@@ -1564,7 +1564,7 @@ table tbody tr:hover td { background: #fafcff; }
 .ce-serie__calle { width: 60px; text-align: center; font-weight: 700; color: var(--blue); }
 .ce-serie__marca { width: 110px; text-align: right; font-weight: 600; }
 @media print {
-  .ce-barra button, .ce-resumen, .ce-tabs, .ce-stats, nav, .sidebar, header, footer, .mobile-nav, h1 { display: none !important; }
+  .ce-barra button, .ce-no-print, .ce-resumen, .ce-tabs, .ce-stats, nav, .sidebar, header, footer, .mobile-nav, h1 { display: none !important; }
   .ce-series-print-header { display: block; margin-bottom: 16px; }
   .ce-series-print-header h2 { margin: 0 0 4px; font-size: 20px; }
   .ce-series-print-header p { margin: 0; font-size: 14px; color: #555; }
