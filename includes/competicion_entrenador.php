@@ -702,6 +702,54 @@ function ce_rango_anios(?int $desde, ?int $hasta): string
     return $desde !== null ? "Nacidos en $desde o después" : "Nacidos en $hasta o antes";
 }
 
+// ─── Series de salida ────────────────────────────────────────────────────────
+
+const CE_CALLES = 3;
+
+function generar_series(PDO $pdo, array $comp, array $convocados, array $inscripciones): array
+{
+    $porId = [];
+    foreach ($convocados as $n) $porId[(int)$n['id']] = $n;
+
+    $grupos = [];
+    foreach ($inscripciones as $uid => $pruebas) {
+        if (!isset($porId[$uid])) continue;
+        $sexo = $porId[$uid]['sexo'];
+        foreach ($pruebas as $prueba => $fila) {
+            $grupos[$prueba][$sexo][] = [
+                'uid' => $uid,
+                'nombre' => $porId[$uid]['nombre'],
+                'sexo' => $sexo,
+                'liga' => $porId[$uid]['liga'] ?? '',
+                'marca_tiempo' => $fila['marca_tiempo'],
+                'marca_seg' => $fila['marca_seg'] ? (float)$fila['marca_seg'] : null,
+            ];
+        }
+    }
+
+    $series = [];
+    foreach (CE_PRUEBAS as $prueba) {
+        if (!isset($grupos[$prueba])) continue;
+        foreach (['M', 'F'] as $sexo) {
+            if (empty($grupos[$prueba][$sexo])) continue;
+            $nadadores = $grupos[$prueba][$sexo];
+            usort($nadadores, function ($a, $b) {
+                if ($a['marca_seg'] === null && $b['marca_seg'] === null) return 0;
+                if ($a['marca_seg'] === null) return -1;
+                if ($b['marca_seg'] === null) return 1;
+                return $b['marca_seg'] <=> $a['marca_seg'];
+            });
+            $chunks = array_chunk($nadadores, CE_CALLES);
+            $series[] = [
+                'prueba' => $prueba,
+                'sexo' => $sexo,
+                'series' => $chunks,
+            ];
+        }
+    }
+    return $series;
+}
+
 // ─── Relevos ─────────────────────────────────────────────────────────────────
 
 function format_relevo(string $codigo): string

@@ -9,7 +9,7 @@ require_once dirname(__DIR__, 2) . '/includes/logros.php';
 
 require_admin_area(['director_tecnico', 'entrenador']);
 
-const CE_TABS = ['convocatoria' => 'Convocatoria', 'relevos' => 'Relevos', 'minimas' => 'Mínimas', 'resultados' => 'Resultados', 'datos' => 'Datos'];
+const CE_TABS = ['convocatoria' => 'Convocatoria', 'series' => 'Series', 'relevos' => 'Relevos', 'minimas' => 'Mínimas', 'resultados' => 'Resultados', 'datos' => 'Datos'];
 
 function ce_volver(int $id, string $tab, string $extra = ''): never
 {
@@ -582,6 +582,53 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
     </form>
   </div>
   <?php endforeach; ?>
+</div>
+<?php endif; ?>
+
+<?php elseif ($tab === 'series'):
+        $seriesData = generar_series($pdo, $comp, $convocados, $inscripciones);
+?>
+<?php if (!$convocados): ?>
+  <div class="card text-center" style="padding:32px;"><p class="text-muted">Todavía no hay nadadores convocados.</p></div>
+<?php elseif (!$seriesData): ?>
+  <div class="card text-center" style="padding:32px;"><p class="text-muted">No hay pruebas inscritas. Añade pruebas a los nadadores en la pestaña Convocatoria.</p></div>
+<?php else: ?>
+<div class="ce-series-print-header">
+  <h2><?= e($comp['nombre']) ?></h2>
+  <p><?= date('d/m/Y', strtotime($comp['fecha'])) ?><?php if ($comp['lugar']): ?> — <?= e($comp['lugar']) ?><?php endif; ?> · Piscina <?= e($comp['piscina']) ?></p>
+</div>
+<div class="ce-barra" style="margin-bottom:16px;">
+  <span class="text-muted text-sm"><?= CE_CALLES ?> calles por serie · Ordenadas de más lento a más rápido</span>
+  <button type="button" class="btn btn-gray btn-sm" onclick="window.print()"><i class="bi bi-printer"></i> Imprimir</button>
+</div>
+<div class="ce-series-list">
+<?php
+    $numEvento = 0;
+    foreach ($seriesData as $bloque):
+        $numEvento++;
+        $sexoLabel = $bloque['sexo'] === 'F' ? 'Femenino' : 'Masculino';
+?>
+  <div class="card ce-series-bloque">
+    <h3 class="ce-series-titulo"><?= $numEvento ?>. <?= e(format_prueba($bloque['prueba'])) ?> — <?= $sexoLabel ?></h3>
+    <?php foreach ($bloque['series'] as $idx => $serie): ?>
+    <div class="ce-serie">
+      <div class="ce-serie__head">Serie <?= $idx + 1 ?> de <?= count($bloque['series']) ?></div>
+      <table class="ce-serie__tabla">
+        <thead><tr><th>Calle</th><th>Nadador</th><th>Marca</th></tr></thead>
+        <tbody>
+        <?php foreach ($serie as $pos => $nad): ?>
+          <tr>
+            <td class="ce-serie__calle"><?= $pos + 1 ?></td>
+            <td><?= e($nad['nombre']) ?> <span class="text-muted text-sm"><?= $nad['liga'] ? e(format_liga($nad['liga'])) : '' ?></span></td>
+            <td class="ce-serie__marca"><?= $nad['marca_tiempo'] ? e($nad['marca_tiempo']) : '<span class="text-muted">S/M</span>' ?></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+    <?php endforeach; ?>
+  </div>
+<?php endforeach; ?>
 </div>
 <?php endif; ?>
 
