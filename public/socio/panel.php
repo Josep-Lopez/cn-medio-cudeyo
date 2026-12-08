@@ -177,7 +177,7 @@ $stmt = $pdo->prepare('
     SELECT c.id, c.nombre, c.fecha
     FROM competicion_entrenador_convocados v
     JOIN competicion_entrenador c ON c.id = v.competicion_id
-    WHERE v.user_id = ? AND c.fecha >= CURDATE()
+    WHERE v.user_id = ? AND c.fecha >= CURDATE() AND c.convocatoria_publicada_at IS NOT NULL
     ORDER BY c.fecha, c.id
 ');
 $stmt->execute([(int)$user['id']]);

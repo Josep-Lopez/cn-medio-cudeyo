@@ -96,9 +96,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($dest_tipo === 'liga' && !in_array($dest_valor, COM_LIGAS, true)) $errors[] = 'Selecciona una liga.';
         if ($dest_tipo === 'individual' && empty($dest_valor)) $errors[] = 'Selecciona un usuario.';
         if ($dest_tipo === 'convocados') {
-            $stmt = $pdo->prepare('SELECT 1 FROM competicion_entrenador WHERE id = ?');
+            $stmt = $pdo->prepare('SELECT convocatoria_publicada_at FROM competicion_entrenador WHERE id = ?');
             $stmt->execute([(int)$dest_valor]);
-            if (!$stmt->fetchColumn()) $errors[] = 'Selecciona una competición.';
+            $filaComp = $stmt->fetch();
+            if (!$filaComp) $errors[] = 'Selecciona una competición.';
+            elseif (!$filaComp['convocatoria_publicada_at']) $errors[] = 'La convocatoria de esa competición no está publicada.';
         }
         if ($dest_tipo === 'todos') $dest_valor = null;
 
@@ -166,6 +168,7 @@ $competiciones = $pdo->query('
     SELECT c.id, c.nombre, c.fecha,
            (SELECT COUNT(*) FROM competicion_entrenador_convocados v WHERE v.competicion_id = c.id) AS num_convocados
     FROM competicion_entrenador c
+    WHERE c.convocatoria_publicada_at IS NOT NULL
     ORDER BY c.fecha DESC, c.id DESC
 ')->fetchAll();
 $competiciones_por_id = array_column($competiciones, null, 'id');

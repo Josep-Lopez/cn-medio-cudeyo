@@ -390,6 +390,39 @@ function contar_nadadores_por_liga(PDO $pdo): array
     return $res;
 }
 
+// Publica la convocatoria (los nadadores ya la ven) y envía un mensaje a los convocados. Devuelve el id de la comunicación.
+function publicar_convocatoria(PDO $pdo, array $comp, int $admin_id): int
+{
+    $stmt = $pdo->prepare('SELECT COUNT(*) FROM competicion_entrenador_convocados WHERE competicion_id = ?');
+    $stmt->execute([$comp['id']]);
+    if (!$stmt->fetchColumn()) throw new InvalidArgumentException('No hay nadadores convocados');
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('UPDATE competicion_entrenador SET convocatoria_publicada_at = NOW() WHERE id = ?')
+            ->execute([$comp['id']]);
+        $titulo = mb_substr('Convocatoria: ' . $comp['nombre'], 0, 255);
+        $fecha = date('d/m/Y', strtotime($comp['fecha']));
+        $lugar = trim((string)($comp['lugar'] ?? ''));
+        $contenido = 'Has sido convocado/a a ' . $comp['nombre'] . ' (' . $fecha . ($lugar !== '' ? ', ' . $lugar : '') . '). Consulta tus pruebas en Mis competiciones.';
+        $pdo->prepare("INSERT INTO comunicaciones (tipo, titulo, contenido, destinatario_tipo, destinatario_valor, admin_id) VALUES ('mensaje', ?, ?, 'convocados', ?, ?)")
+            ->execute([$titulo, $contenido, (string)$comp['id'], $admin_id]);
+        $id = (int)$pdo->lastInsertId();
+        $pdo->commit();
+        return $id;
+    } catch (Throwable $ex) {
+        $pdo->rollBack();
+        throw $ex;
+    }
+}
+
+// Vuelve a dejarla en borrador (los nadadores dejan de verla). No borra mensajes ya enviados.
+function despublicar_convocatoria(PDO $pdo, int $competicion_id): void
+{
+    $pdo->prepare('UPDATE competicion_entrenador SET convocatoria_publicada_at = NULL WHERE id = ?')
+        ->execute([$competicion_id]);
+}
+
 // Si cambian fecha o lugar de la competición, las marcas creadas desde sus tiempos manuales también
 function sincronizar_marcas_competicion(PDO $pdo, array $comp): void
 {
@@ -1085,7 +1118,7 @@ function listar_convocatorias_socio(PDO $pdo, int $user_id): array
         SELECT c.*
         FROM competicion_entrenador_convocados v
         JOIN competicion_entrenador c ON c.id = v.competicion_id
-        WHERE v.user_id = ?
+        WHERE v.user_id = ? AND c.convocatoria_publicada_at IS NOT NULL
         ORDER BY c.fecha DESC, c.id DESC
     ');
     $stmt->execute([$user_id]);

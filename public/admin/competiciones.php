@@ -86,6 +86,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash('Nadador quitado de la convocatoria.', 'success');
                 ce_volver($competicionId, 'convocatoria');
 
+            case 'publicar_convocatoria':
+                publicar_convocatoria($pdo, $comp, (int)current_user()['id']);
+                flash('Convocatoria publicada. Se ha avisado a los convocados.', 'success');
+                ce_volver($competicionId, 'convocatoria');
+
+            case 'despublicar_convocatoria':
+                despublicar_convocatoria($pdo, $competicionId);
+                flash('Convocatoria ocultada: los nadadores ya no la ven.', 'info');
+                ce_volver($competicionId, 'convocatoria');
+
             case 'inscribir_prueba':
                 $nadador = null;
                 foreach (listar_convocados($pdo, $competicionId) as $n) {
@@ -361,7 +371,7 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
   <h1 style="margin:0;"><?= e($comp['nombre']) ?></h1>
   <div class="d-flex gap-2 flex-wrap">
-    <?php if ($convocados && (is_admin() || user_tiene_cargo('director_tecnico'))): ?>
+    <?php if ($convocados && $comp['convocatoria_publicada_at'] && (is_admin() || user_tiene_cargo('director_tecnico'))): ?>
       <a href="/admin/comunicaciones?nueva&convocados=<?= $cid ?>" class="btn btn-primary btn-sm"><i class="bi bi-megaphone"></i> Comunicado a convocados</a>
     <?php endif; ?>
     <a href="/admin/competiciones" class="btn btn-gray btn-sm">← Volver al listado</a>
@@ -383,6 +393,22 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
     <span><strong><?= $numPruebas ?></strong> pruebas</span>
     <?php if ($comp['minimas_fuente'] !== 'ninguna'): ?><span><strong><?= $numMinimas ?></strong> con mínima</span><?php endif; ?>
     <span><strong><?= count($tiempos) ?></strong> resultados</span>
+  </div>
+  <div class="ce-publicacion">
+    <?php if (!$comp['convocatoria_publicada_at']): ?>
+      <span class="ce-badge ce-badge--cerca">Borrador · los nadadores no la ven</span>
+      <?php if ($convocados): ?>
+        <form method="POST" action="/admin/competiciones" style="margin:0;">
+          <?= csrf_field() ?>
+          <input type="hidden" name="accion" value="publicar_convocatoria">
+          <input type="hidden" name="competicion_id" value="<?= $cid ?>">
+          <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-send"></i> Publicar convocatoria y avisar</button>
+        </form>
+      <?php endif; ?>
+    <?php else: ?>
+      <span class="ce-badge ce-badge--ok">Publicada el <?= date('d/m/Y H:i', strtotime($comp['convocatoria_publicada_at'])) ?></span>
+      <?php ce_form_borrar($cid, 'despublicar_convocatoria', [], '¿Ocultar la convocatoria? Los nadadores dejarán de verla hasta que la vuelvas a publicar.', '<i class="bi bi-eye-slash"></i> Ocultar', 'btn btn-gray btn-sm'); ?>
+    <?php endif; ?>
   </div>
 </div>
 
@@ -1097,18 +1123,21 @@ document.querySelectorAll('.js-hilo-nuevo').forEach(function (d) {
     <p class="text-muted">No hay competiciones registradas todavía.</p>
   </div>
 <?php else: ?>
+  <?php $hoy = date('Y-m-d'); ?>
   <div class="card">
     <div class="table-wrapper">
       <table>
-        <thead><tr><th>Fecha</th><th>Nombre</th><th>Lugar</th><th>Piscina</th><th>Convocados</th><th>Relevos</th><th>Tiempos</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Nombre</th><th>Lugar</th><th>Piscina</th><th>Convocados</th><th>Convocatoria</th><th>Relevos</th><th>Tiempos</th><th></th></tr></thead>
         <tbody>
           <?php foreach ($competiciones as $c): ?>
-            <tr>
+            <?php $pasada = $c['fecha'] < $hoy; ?>
+            <tr<?= $pasada ? ' class="ce-fila-pasada"' : '' ?>>
               <td><?= date('d/m/Y', strtotime($c['fecha'])) ?></td>
-              <td style="font-weight:600;"><?= e($c['nombre']) ?></td>
+              <td style="font-weight:600;"><?= e($c['nombre']) ?><?php if ($pasada): ?> <span class="ce-badge ce-badge--lejos">Celebrada</span><?php endif; ?></td>
               <td class="text-muted"><?= e($c['lugar'] ?? '—') ?></td>
               <td><?= e($c['piscina']) ?></td>
               <td><?= (int)$c['num_convocados'] ?></td>
+              <td><?= $c['convocatoria_publicada_at'] ? '<span class="ce-badge ce-badge--ok">Publicada</span>' : '<span class="ce-badge ce-badge--cerca">Borrador</span>' ?></td>
               <td><?= (int)$c['num_relevos'] ?></td>
               <td><?= (int)$c['num_tiempos'] ?></td>
               <td><a href="/admin/competiciones?ver=<?= (int)$c['id'] ?>" class="btn btn-gray btn-sm">Ver →</a></td>

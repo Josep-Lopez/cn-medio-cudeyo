@@ -1526,6 +1526,9 @@ table tbody tr:hover td { background: #fafcff; }
 .ce-badge--cerca { background: #fef9c3; color: #a16207; }
 .ce-badge--lejos { background: #f3f4f6; color: #6b7280; }
 .ce-badge--none  { background: #fef2f2; color: #b91c1c; font-weight: 600; }
+.ce-fila-pasada td { background: #f3f4f6; color: var(--gray); }
+.ce-fila-pasada td:nth-child(2) { font-weight: 500 !important; }
+.ce-publicacion { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
 .ce-diff { font-size: 12px; font-weight: 700; margin-left: 4px; }
 .ce-diff--mejor { color: var(--green); }
 .ce-diff--peor  { color: var(--red); }
