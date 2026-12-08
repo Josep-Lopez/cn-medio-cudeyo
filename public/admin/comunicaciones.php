@@ -22,12 +22,6 @@ function obtener_comunicacion(PDO $pdo, int $id): ?array
     return $stmt->fetch() ?: null;
 }
 
-// Mensajes siempre; encuestas solo mientras nadie haya respondido
-function comunicacion_editable(array $c): bool
-{
-    return $c['tipo'] === 'mensaje' || (int)$c['envios'] === 0;
-}
-
 function num_destinatarios(PDO $pdo, array $c): int
 {
     if ($c['destinatario_tipo'] === 'individual') return 1;
@@ -79,8 +73,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'crear' || $action === 'actualizar') {
         $editando = $action === 'actualizar' ? obtener_comunicacion($pdo, (int)($_POST['comunicacion_id'] ?? 0)) : null;
-        if ($action === 'actualizar' && (!$editando || !comunicacion_editable($editando))) {
-            flash('Esta comunicación ya no se puede editar (tiene respuestas).', 'warning');
+        if ($action === 'actualizar' && !$editando) {
+            flash('Comunicación no encontrada.', 'warning');
             header('Location: /admin/comunicaciones');
             exit;
         }
@@ -198,9 +192,9 @@ if (isset($_GET['ver'])) {
     $editar_id = (int)($_GET['editar'] ?? ($_POST['comunicacion_id'] ?? 0));
     if ($editar_id) {
         $editando = obtener_comunicacion($pdo, $editar_id);
-        if (!$editando || !comunicacion_editable($editando)) {
-            flash('Esta comunicación ya no se puede editar (tiene respuestas).', 'warning');
-            header('Location: /admin/comunicaciones' . ($editando ? '?ver=' . $editando['id'] : ''));
+        if (!$editando) {
+            flash('Comunicación no encontrada.', 'warning');
+            header('Location: /admin/comunicaciones');
             exit;
         }
     }
@@ -216,6 +210,7 @@ if (isset($_GET['ver'])) {
             'destinatario_valor' => (string)($_POST['destinatario_valor'] ?? ''),
             'fecha_cierre'       => $_POST['fecha_cierre'] ?? '',
             'preguntas'          => json_decode($_POST['preguntas_json'] ?? '[]', true) ?: [],
+            'envios'             => (int)($editando['envios'] ?? 0),
         ];
     } elseif ($editando) {
         $form = [
@@ -227,6 +222,7 @@ if (isset($_GET['ver'])) {
             'destinatario_valor' => (string)$editando['destinatario_valor'],
             'fecha_cierre'       => $editando['fecha_cierre'] ? date('Y-m-d\TH:i', strtotime($editando['fecha_cierre'])) : '',
             'preguntas'          => enc_preguntas_para_editor(enc_cargar_preguntas($pdo, (int)$editando['id'])),
+            'envios'             => (int)($editando['envios'] ?? 0),
         ];
     } else {
         $form = [
@@ -235,7 +231,7 @@ if (isset($_GET['ver'])) {
             // ?convocados=ID llega desde la ficha de la competición
             'destinatario_tipo'  => isset($_GET['convocados']) ? 'convocados' : 'todos',
             'destinatario_valor' => isset($_GET['convocados']) ? (string)(int)$_GET['convocados'] : '',
-            'fecha_cierre' => '', 'preguntas' => [],
+            'fecha_cierre' => '', 'preguntas' => [], 'envios' => 0,
         ];
     }
 }
@@ -278,9 +274,7 @@ render_admin_layout('comunicaciones', function() use ($vista, $comunicaciones, $
       <span class="text-muted text-sm"><?= e(destinatario_label($detalle, $usuarios_por_id, $competiciones_por_id)) ?></span>
     </div>
     <div class="d-flex flex-wrap gap-2">
-      <?php if (comunicacion_editable($detalle)): ?>
-        <a href="/admin/comunicaciones?editar=<?= $detalle['id'] ?>" class="btn btn-secondary btn-sm"><i class="bi bi-pencil"></i> Editar</a>
-      <?php endif; ?>
+      <a href="/admin/comunicaciones?editar=<?= $detalle['id'] ?>" class="btn btn-secondary btn-sm"><i class="bi bi-pencil"></i> Editar</a>
       <a href="/admin/comunicaciones" class="btn btn-gray btn-sm"><i class="bi bi-arrow-left"></i> Volver</a>
     </div>
   </div>
@@ -324,9 +318,6 @@ render_admin_layout('comunicaciones', function() use ($vista, $comunicaciones, $
       </form>
       <a href="/admin/comunicacion_exportar.php?id=<?= $detalle['id'] ?>" class="btn btn-primary btn-sm"><i class="bi bi-download"></i> Exportar a Excel (CSV)</a>
     </div>
-    <?php if (!comunicacion_editable($detalle)): ?>
-      <p class="text-muted text-sm" style="margin-top:12px;"><i class="bi bi-info-circle"></i> Las preguntas no se pueden editar porque ya hay respuestas.</p>
-    <?php endif; ?>
   </div>
 
   <?php foreach ($resultados as $pi => $pq): ?>
@@ -420,6 +411,12 @@ render_admin_layout('comunicaciones', function() use ($vista, $comunicaciones, $
   <?php if ($errors): ?>
     <div class="alert alert-danger">
       <?php foreach ($errors as $err): ?><div><?= e($err) ?></div><?php endforeach; ?>
+    </div>
+  <?php endif; ?>
+
+  <?php if ($es_encuesta && (int)($form['envios'] ?? 0) > 0): ?>
+    <div class="alert alert-warning">
+      Esta encuesta ya tiene <?= (int)$form['envios'] ?> respuesta(s). Se conservarán las respuestas de las preguntas y opciones que mantengas; si eliminas una pregunta u opción, o cambias el tipo de una pregunta, se borrarán sus respuestas.
     </div>
   <?php endif; ?>
 
@@ -561,6 +558,53 @@ document.getElementById('tituloInput').addEventListener('keydown', function(ev) 
   if (ev.key === 'Enter') ev.preventDefault();
 });
 
+// Datos iniciales para avisar si se van a borrar respuestas al guardar
+const encuestaEnvios = <?= (int)($form['envios'] ?? 0) ?>;
+const preguntasIniciales = <?= json_encode($form['preguntas'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>;
+
+// ¿El envío elimina preguntas/opciones o cambia el tipo de alguna pregunta?
+function preguntasCambiadas(pqEnviadas) {
+  const unicos = ['opciones', 'desplegable'];
+  const conOpciones = ['opciones', 'casillas', 'desplegable'];
+  const tiposIniciales = new Map();
+  const opsIniciales = new Map();
+  (preguntasIniciales || []).forEach(function(q) {
+    const qid = q.id ? parseInt(q.id, 10) : null;
+    if (!qid) return;
+    tiposIniciales.set(qid, q.tipo);
+    (q.opciones || []).forEach(function(o) {
+      const oid = o.id ? parseInt(o.id, 10) : null;
+      if (oid) opsIniciales.set(oid, qid);
+    });
+  });
+
+  const tiposEnviados = new Map();
+  const opsEnviadas = new Set();
+  (pqEnviadas || []).forEach(function(q) {
+    const qid = q.id ? parseInt(q.id, 10) : null;
+    if (qid) tiposEnviados.set(qid, q.tipo);
+    (q.opciones || []).forEach(function(o) {
+      const oid = o.id ? parseInt(o.id, 10) : null;
+      if (oid) opsEnviadas.add(oid);
+    });
+  });
+
+  let cambia = false;
+  tiposIniciales.forEach(function(tipo, qid) {
+    if (!tiposEnviados.has(qid)) { cambia = true; return; }
+    const nuevo = tiposEnviados.get(qid);
+    if (nuevo !== tipo && !(unicos.indexOf(tipo) !== -1 && unicos.indexOf(nuevo) !== -1)) cambia = true;
+  });
+  if (!cambia) {
+    opsIniciales.forEach(function(qid, oid) {
+      if (!tiposEnviados.has(qid)) return;
+      if (conOpciones.indexOf(tiposEnviados.get(qid)) === -1) return;
+      if (!opsEnviadas.has(oid)) cambia = true;
+    });
+  }
+  return cambia;
+}
+
 EncuestaBuilder.init({
   list: document.getElementById('preguntasList'),
   input: document.getElementById('preguntasJson'),
@@ -595,6 +639,14 @@ document.getElementById('formCom').addEventListener('submit', function(ev) {
     box.scrollIntoView({ block: 'center', behavior: 'smooth' });
   } else {
     box.style.display = 'none';
+    if (esEncuesta() && encuestaEnvios > 0) {
+      const enviadas = JSON.parse(document.getElementById('preguntasJson').value || '[]');
+      if (preguntasCambiadas(enviadas) &&
+          !confirm('Se borrarán respuestas de las preguntas u opciones eliminadas o con tipo cambiado. ¿Continuar?')) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+      }
+    }
   }
 });
 
@@ -639,9 +691,7 @@ toggleDest();
               <td class="text-sm"><?= (int)$c['lecturas'] ?></td>
               <td class="text-sm text-muted"><?= date('d/m/Y', strtotime($c['created_at'])) ?></td>
               <td style="white-space:nowrap;">
-                <?php if (comunicacion_editable($c)): ?>
-                  <a href="/admin/comunicaciones?editar=<?= $c['id'] ?>" class="btn btn-gray btn-sm" title="Editar"><i class="bi bi-pencil"></i></a>
-                <?php endif; ?>
+                <a href="/admin/comunicaciones?editar=<?= $c['id'] ?>" class="btn btn-gray btn-sm" title="Editar"><i class="bi bi-pencil"></i></a>
                 <form method="POST" style="display:inline;" data-confirm="¿Eliminar esta comunicación?<?= (int)$c['envios'] ? ' Se borrarán también sus ' . (int)$c['envios'] . ' respuestas.' : '' ?>">
                   <?= csrf_field() ?>
                   <input type="hidden" name="action" value="eliminar">

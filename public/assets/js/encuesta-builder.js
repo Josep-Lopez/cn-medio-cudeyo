@@ -50,6 +50,7 @@
   // ── Modelo ──────────────────────────────────────────────────────────────────
   function nuevaPregunta(tipo) {
     return {
+      id: null,
       texto: '', descripcion: '', tipo: tipo || 'opciones', obligatoria: 1,
       escala_min: 1, escala_max: 5, escala_label_min: '', escala_label_max: '',
       opciones: [{ texto: '', es_libre: 0 }],
@@ -59,8 +60,9 @@
 
   function normalizar(pq) {
     const q = Object.assign(nuevaPregunta(), pq || {});
+    q.id = pq && pq.id ? parseInt(pq.id, 10) : null;
     q.opciones = (pq && Array.isArray(pq.opciones) ? pq.opciones : q.opciones).map(function (o) {
-      return { texto: String(o.texto || ''), es_libre: parseInt(o.es_libre || 0, 10) === 1 ? 1 : 0 };
+      return { id: o.id ? parseInt(o.id, 10) : null, texto: String(o.texto || ''), es_libre: parseInt(o.es_libre || 0, 10) === 1 ? 1 : 0 };
     });
     if (!TIPOS[q.tipo]) q.tipo = 'opciones';
     q.obligatoria = parseInt(q.obligatoria, 10) === 1 ? 1 : 0;
@@ -249,6 +251,8 @@
 
   function duplicar(i) {
     const copia = JSON.parse(JSON.stringify(model[i]));
+    copia.id = null;
+    (copia.opciones || []).forEach(function (o) { o.id = null; });
     model.splice(i + 1, 0, copia);
     activeIdx = i + 1;
     render({ q: i + 1, select: true });
@@ -272,7 +276,9 @@
     return JSON.stringify(model.map(function (q) {
       const o = Object.assign({}, q);
       delete o._desc;
-      if (CON_OPCIONES.indexOf(q.tipo) === -1) o.opciones = [];
+      o.opciones = (CON_OPCIONES.indexOf(q.tipo) === -1 ? [] : q.opciones).map(function (op) {
+        return { id: op.id ? parseInt(op.id, 10) : null, texto: op.texto, es_libre: parseInt(op.es_libre || 0, 10) === 1 ? 1 : 0 };
+      });
       return o;
     }));
   }

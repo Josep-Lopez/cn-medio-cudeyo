@@ -52,6 +52,7 @@ function enc_normalizar_preguntas(mixed $raw, array &$errors): array
         if (!isset(ENC_TIPOS[$tipo])) { $errors[] = "La pregunta $n tiene un tipo inválido."; continue; }
 
         $item = [
+            'id'               => isset($pq['id']) && (int)$pq['id'] > 0 ? (int)$pq['id'] : null,
             'texto'            => $texto,
             'descripcion'      => $desc !== '' ? $desc : null,
             'tipo'             => $tipo,
@@ -66,17 +67,18 @@ function enc_normalizar_preguntas(mixed $raw, array &$errors): array
         if (in_array($tipo, ENC_TIPOS_CON_OPCIONES, true)) {
             $tiene_otro = false;
             foreach ((array)($pq['opciones'] ?? []) as $op) {
+                $op_id = isset($op['id']) && (int)$op['id'] > 0 ? (int)$op['id'] : null;
                 $es_libre = !empty($op['es_libre']) && in_array($tipo, ENC_TIPOS_CON_OTRO, true);
                 if ($es_libre) {
                     if ($tiene_otro) continue; // solo un "Otro" por pregunta
                     $tiene_otro = true;
-                    $item['opciones'][] = ['texto' => 'Otro', 'es_libre' => 1];
+                    $item['opciones'][] = ['id' => $op_id, 'texto' => 'Otro', 'es_libre' => 1];
                     continue;
                 }
                 $txt = trim((string)($op['texto'] ?? ''));
                 if ($txt === '') continue;
                 if (mb_strlen($txt) > 1000) { $errors[] = "Una opción de la pregunta $n supera 1000 caracteres."; continue; }
-                $item['opciones'][] = ['texto' => $txt, 'es_libre' => 0];
+                $item['opciones'][] = ['id' => $op_id, 'texto' => $txt, 'es_libre' => 0];
             }
             // "Otro" siempre al final
             usort($item['opciones'], fn($a, $b) => $a['es_libre'] <=> $b['es_libre']);
@@ -103,28 +105,96 @@ function enc_normalizar_preguntas(mixed $raw, array &$errors): array
     return $out;
 }
 
-// Sustituye todas las preguntas de la encuesta. Llamar dentro de una transacción
-// y solo si nadie ha respondido (borra respuestas en cascada).
+// Sincroniza las preguntas de la encuesta conservando las respuestas de las
+// preguntas y opciones que siguen existiendo. Llamar dentro de una transacción.
 function enc_guardar_preguntas(PDO $pdo, int $com_id, array $preguntas): void
 {
-    $pdo->prepare('DELETE FROM encuestas_preguntas WHERE comunicacion_id = ?')->execute([$com_id]);
+    // Preguntas actuales de esta encuesta indexadas por id (id => tipo)
+    $stmt = $pdo->prepare('SELECT id, tipo FROM encuestas_preguntas WHERE comunicacion_id = ?');
+    $stmt->execute([$com_id]);
+    $actuales = [];
+    foreach ($stmt->fetchAll() as $row) $actuales[(int)$row['id']] = $row['tipo'];
 
-    $stmtPq = $pdo->prepare('
+    $stmtUpdatePq = $pdo->prepare('
+        UPDATE encuestas_preguntas
+        SET texto=?, descripcion=?, tipo=?, obligatoria=?, escala_min=?, escala_max=?,
+            escala_label_min=?, escala_label_max=?, orden=?
+        WHERE id=? AND comunicacion_id=?
+    ');
+    $stmtInsertPq = $pdo->prepare('
         INSERT INTO encuestas_preguntas
             (comunicacion_id, texto, descripcion, tipo, obligatoria, escala_min, escala_max, escala_label_min, escala_label_max, orden)
         VALUES (?,?,?,?,?,?,?,?,?,?)
     ');
-    $stmtOp = $pdo->prepare('INSERT INTO encuestas_opciones (pregunta_id, texto, es_libre, orden) VALUES (?,?,?,?)');
+    $stmtDeleteResp = $pdo->prepare('DELETE FROM encuestas_respuestas WHERE pregunta_id = ?');
+    $stmtOpsActuales = $pdo->prepare('SELECT id FROM encuestas_opciones WHERE pregunta_id = ?');
+    $stmtUpdateOp = $pdo->prepare('UPDATE encuestas_opciones SET texto=?, es_libre=?, orden=? WHERE id=? AND pregunta_id=?');
+    $stmtInsertOp = $pdo->prepare('INSERT INTO encuestas_opciones (pregunta_id, texto, es_libre, orden) VALUES (?,?,?,?)');
+
+    $enviadas = []; // ids de pregunta que se conservan
 
     foreach ($preguntas as $orden => $pq) {
-        $stmtPq->execute([
-            $com_id, $pq['texto'], $pq['descripcion'], $pq['tipo'], $pq['obligatoria'],
-            $pq['escala_min'], $pq['escala_max'], $pq['escala_label_min'], $pq['escala_label_max'], $orden,
-        ]);
-        $pq_id = (int)$pdo->lastInsertId();
-        foreach ($pq['opciones'] as $oi => $op) {
-            $stmtOp->execute([$pq_id, $op['texto'], $op['es_libre'], $oi]);
+        $id_recibido = (int)($pq['id'] ?? 0);
+        // Un id repetido (o ajeno a la encuesta) se trata como pregunta nueva
+        $existe = $id_recibido > 0 && isset($actuales[$id_recibido]) && !isset($enviadas[$id_recibido]);
+
+        if ($existe) {
+            $pq_id = $id_recibido;
+            $tipo_antes = $actuales[$pq_id];
+            // Cambio de tipo incompatible: se pierden sus respuestas
+            $compatibles = ['opciones', 'desplegable'];
+            if ($tipo_antes !== $pq['tipo']
+                && !(in_array($tipo_antes, $compatibles, true) && in_array($pq['tipo'], $compatibles, true))) {
+                $stmtDeleteResp->execute([$pq_id]);
+            }
+            $stmtUpdatePq->execute([
+                $pq['texto'], $pq['descripcion'], $pq['tipo'], $pq['obligatoria'],
+                $pq['escala_min'], $pq['escala_max'], $pq['escala_label_min'], $pq['escala_label_max'],
+                $orden, $pq_id, $com_id,
+            ]);
+        } else {
+            $stmtInsertPq->execute([
+                $com_id, $pq['texto'], $pq['descripcion'], $pq['tipo'], $pq['obligatoria'],
+                $pq['escala_min'], $pq['escala_max'], $pq['escala_label_min'], $pq['escala_label_max'], $orden,
+            ]);
+            $pq_id = (int)$pdo->lastInsertId();
         }
+        $enviadas[$pq_id] = true;
+
+        // Opciones actuales de la pregunta (solo si la pregunta ya existía)
+        $ops_actuales = [];
+        if ($existe) {
+            $stmtOpsActuales->execute([$pq_id]);
+            $ops_actuales = array_map('intval', $stmtOpsActuales->fetchAll(PDO::FETCH_COLUMN));
+        }
+
+        $ops_enviadas = [];
+        foreach ($pq['opciones'] as $oi => $op) {
+            $op_id_recibido = (int)($op['id'] ?? 0);
+            if ($op_id_recibido > 0 && in_array($op_id_recibido, $ops_actuales, true) && !in_array($op_id_recibido, $ops_enviadas, true)) {
+                $stmtUpdateOp->execute([$op['texto'], $op['es_libre'], $oi, $op_id_recibido, $pq_id]);
+                $ops_enviadas[] = $op_id_recibido;
+            } else {
+                $stmtInsertOp->execute([$pq_id, $op['texto'], $op['es_libre'], $oi]);
+                $ops_enviadas[] = (int)$pdo->lastInsertId();
+            }
+        }
+
+        // Opciones actuales que ya no se envían (CASCADE borra sus respuestas)
+        $ops_borrar = array_diff($ops_actuales, $ops_enviadas);
+        if ($ops_borrar) {
+            $in = implode(',', array_fill(0, count($ops_borrar), '?'));
+            $pdo->prepare("DELETE FROM encuestas_opciones WHERE pregunta_id = ? AND id IN ($in)")
+                ->execute(array_merge([$pq_id], array_values($ops_borrar)));
+        }
+    }
+
+    // Preguntas actuales que ya no se envían (CASCADE borra opciones y respuestas)
+    $pq_borrar = array_diff(array_keys($actuales), array_keys($enviadas));
+    if ($pq_borrar) {
+        $in = implode(',', array_fill(0, count($pq_borrar), '?'));
+        $pdo->prepare("DELETE FROM encuestas_preguntas WHERE comunicacion_id = ? AND id IN ($in)")
+            ->execute(array_merge([$com_id], array_values($pq_borrar)));
     }
 }
 
@@ -152,6 +222,7 @@ function enc_cargar_preguntas(PDO $pdo, int $com_id): array
 function enc_preguntas_para_editor(array $preguntas): array
 {
     return array_map(fn($pq) => [
+        'id'               => (int)$pq['id'],
         'texto'            => $pq['texto'],
         'descripcion'      => $pq['descripcion'] ?? '',
         'tipo'             => $pq['tipo'],
@@ -160,7 +231,9 @@ function enc_preguntas_para_editor(array $preguntas): array
         'escala_max'       => (int)$pq['escala_max'],
         'escala_label_min' => $pq['escala_label_min'] ?? '',
         'escala_label_max' => $pq['escala_label_max'] ?? '',
-        'opciones'         => array_map(fn($op) => ['texto' => $op['texto'], 'es_libre' => (int)$op['es_libre']], $pq['opciones'] ?? []),
+        'opciones'         => array_map(fn($op) => [
+            'id' => (int)$op['id'], 'texto' => $op['texto'], 'es_libre' => (int)$op['es_libre'],
+        ], $pq['opciones'] ?? []),
     ], $preguntas);
 }
 
