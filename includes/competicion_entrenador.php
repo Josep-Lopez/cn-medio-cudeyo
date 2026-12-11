@@ -106,7 +106,7 @@ function eliminar_competicion_entrenador(PDO $pdo, int $id): void
 function listar_tiempos_competicion(PDO $pdo, int $competicion_id): array
 {
     $stmt = $pdo->prepare('
-        SELECT t.*, u.nombre AS nadador_nombre
+        SELECT t.*, u.nombre AS nadador_nombre, u.sexo AS nadador_sexo
         FROM competicion_entrenador_tiempos t
         JOIN users u ON u.id = t.user_id
         WHERE t.competicion_id = ?
@@ -738,10 +738,24 @@ function ce_rango_anios(?int $desde, ?int $hasta): string
 // ─── Series de salida ────────────────────────────────────────────────────────
 
 const CE_CALLES = 3;
+// World Aquatics 3.2.5.1: calle de cada nadador de la serie, del más rápido al más lento
+const CE_ORDEN_CALLES = [2, 3, 1];
+const CE_PRUEBA_POPULAR = '50LP';
+const CE_PROGRAMA_SEXOS = ['F' => 'Femenino', 'M' => 'Masculino', 'X' => 'Mixto'];
+
+function ce_format_prueba_programa(string $prueba): string
+{
+    return $prueba === CE_PRUEBA_POPULAR ? '50 Libre Popular' : format_prueba($prueba);
+}
 
 function ce_validar_programa(string $prueba, string $sexo): void
 {
+    if ($prueba === CE_PRUEBA_POPULAR) {
+        if (!in_array($sexo, ['M', 'F', 'X'], true)) throw new InvalidArgumentException('Sexo no válido');
+        return;
+    }
     if (!in_array($prueba, CE_PRUEBAS, true)) throw new InvalidArgumentException('Prueba no válida');
+    if ($sexo === 'X') throw new InvalidArgumentException('Solo la prueba popular puede ser mixta');
     if (!in_array($sexo, ['M', 'F'], true)) throw new InvalidArgumentException('Sexo no válido');
 }
 
@@ -798,6 +812,54 @@ function quitar_programa(PDO $pdo, int $competicion_id, int $programa_id): void
         ->execute([$programa_id, $competicion_id]);
 }
 
+function listar_populares(PDO $pdo, int $competicion_id): array
+{
+    $stmt = $pdo->prepare('
+        SELECT pop.*
+        FROM competicion_entrenador_populares pop
+        JOIN competicion_entrenador_programa p ON p.id = pop.programa_id
+        WHERE p.competicion_id = ?
+        ORDER BY p.id, pop.id
+    ');
+    $stmt->execute([$competicion_id]);
+
+    $porPrograma = [];
+    foreach ($stmt->fetchAll() as $r) $porPrograma[(int)$r['programa_id']][] = $r;
+    return $porPrograma;
+}
+
+function agregar_popular(PDO $pdo, int $competicion_id, int $programa_id, string $nombre, string $tiempo): void
+{
+    $stmt = $pdo->prepare('SELECT prueba FROM competicion_entrenador_programa WHERE id = ? AND competicion_id = ?');
+    $stmt->execute([$programa_id, $competicion_id]);
+    $fila = $stmt->fetch();
+    if (!$fila || $fila['prueba'] !== CE_PRUEBA_POPULAR) throw new InvalidArgumentException('Prueba no válida');
+
+    $nombre = trim($nombre);
+    if ($nombre === '' || mb_strlen($nombre) > 100) throw new InvalidArgumentException('Escribe el nombre del participante');
+
+    $tiempo = trim($tiempo);
+    $tiempoSeg = null;
+    if ($tiempo !== '') {
+        $tiempoSeg = tiempo_a_segundos($tiempo);
+        if (!($tiempoSeg > 0)) throw new InvalidArgumentException('Formato de tiempo incorrecto. Usa mm:ss.cc o ss.cc');
+    }
+
+    $pdo->prepare('
+        INSERT INTO competicion_entrenador_populares (programa_id, nombre, tiempo, tiempo_seg)
+        VALUES (?, ?, ?, ?)
+    ')->execute([$programa_id, $nombre, $tiempo !== '' ? $tiempo : null, $tiempoSeg]);
+}
+
+function quitar_popular(PDO $pdo, int $competicion_id, int $popular_id): void
+{
+    $pdo->prepare('
+        DELETE pop FROM competicion_entrenador_populares pop
+        JOIN competicion_entrenador_programa p ON p.id = pop.programa_id
+        WHERE pop.id = ? AND p.competicion_id = ?
+    ')->execute([$popular_id, $competicion_id]);
+}
+
 function mover_programa(PDO $pdo, int $competicion_id, int $programa_id, int $direccion): void
 {
     $stmt = $pdo->prepare('SELECT id, orden FROM competicion_entrenador_programa WHERE id = ? AND competicion_id = ?');
@@ -840,8 +902,8 @@ function generar_series(PDO $pdo, int $competicion_id): int
         ')->execute([$competicion_id]);
 
         $ins = $pdo->prepare('
-            INSERT INTO competicion_entrenador_series (programa_id, serie, calle, user_id, marca_tiempo, marca_seg)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO competicion_entrenador_series (programa_id, serie, calle, user_id, popular_id, marca_tiempo, marca_seg)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         ');
         $sel = $pdo->prepare('
             SELECT u.id, u.nombre, u.liga, p.marca_tiempo, p.marca_seg
@@ -851,18 +913,30 @@ function generar_series(PDO $pdo, int $competicion_id): int
             JOIN users u ON u.id = p.user_id
             WHERE p.competicion_id = ? AND p.prueba = ? AND u.sexo = ?
         ');
+        $selPopular = $pdo->prepare('
+            SELECT id AS popular_id, tiempo AS marca_tiempo, tiempo_seg AS marca_seg
+            FROM competicion_entrenador_populares
+            WHERE programa_id = ?
+        ');
 
         $total = 0;
         foreach ($programa as $fila) {
-            $sel->execute([$competicion_id, $fila['prueba'], $fila['sexo']]);
-            $nadadores = $sel->fetchAll();
+            if ($fila['prueba'] === CE_PRUEBA_POPULAR) {
+                $selPopular->execute([(int)$fila['id']]);
+                $nadadores = $selPopular->fetchAll();
+            } else {
+                $sel->execute([$competicion_id, $fila['prueba'], $fila['sexo']]);
+                $nadadores = $sel->fetchAll();
+            }
             $n = count($nadadores);
             if ($n === 0) continue;
 
+            // Empates y nadadores sin marca: por sorteo (usort es estable)
+            shuffle($nadadores);
             usort($nadadores, function ($a, $b) {
                 $sa = $a['marca_seg'] !== null ? (float)$a['marca_seg'] : null;
                 $sb = $b['marca_seg'] !== null ? (float)$b['marca_seg'] : null;
-                if ($sa === null && $sb === null) return strcmp($a['nombre'], $b['nombre']);
+                if ($sa === null && $sb === null) return 0;
                 if ($sa === null) return -1;
                 if ($sb === null) return 1;
                 return $sb <=> $sa;
@@ -873,9 +947,11 @@ function generar_series(PDO $pdo, int $competicion_id): int
             $grupos = array_chunk($rapidosPrimero, CE_CALLES);
             foreach ($grupos as $k => $g) {
                 $serie = $numSeries - $k;
-                foreach (array_values(array_reverse($g)) as $i => $nad) {
+                foreach ($g as $i => $nad) {
                     $ins->execute([
-                        (int)$fila['id'], $serie, $i + 1, (int)$nad['id'],
+                        (int)$fila['id'], $serie, CE_ORDEN_CALLES[$i],
+                        isset($nad['popular_id']) ? null : (int)$nad['id'],
+                        $nad['popular_id'] ?? null,
                         $nad['marca_tiempo'],
                         $nad['marca_seg'] !== null ? (float)$nad['marca_seg'] : null,
                     ]);
@@ -901,9 +977,10 @@ function listar_series(PDO $pdo, int $competicion_id): array
     $ids = array_column($programa, 'id');
     $in = implode(',', array_fill(0, count($ids), '?'));
     $stmt = $pdo->prepare("
-        SELECT s.*, u.nombre, u.liga
+        SELECT s.*, COALESCE(u.nombre, pop.nombre) AS nombre, u.liga
         FROM competicion_entrenador_series s
-        JOIN users u ON u.id = s.user_id
+        LEFT JOIN users u ON u.id = s.user_id
+        LEFT JOIN competicion_entrenador_populares pop ON pop.id = s.popular_id
         WHERE s.programa_id IN ($in)
         ORDER BY s.serie, s.calle
     ");
@@ -913,7 +990,7 @@ function listar_series(PDO $pdo, int $competicion_id): array
     foreach ($stmt->fetchAll() as $r) {
         $porPrograma[(int)$r['programa_id']][(int)$r['serie']][] = [
             'calle' => (int)$r['calle'],
-            'user_id' => (int)$r['user_id'],
+            'user_id' => $r['user_id'] !== null ? (int)$r['user_id'] : null,
             'nombre' => $r['nombre'],
             'liga' => $r['liga'],
             'marca_tiempo' => $r['marca_tiempo'],
