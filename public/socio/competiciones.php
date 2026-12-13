@@ -68,7 +68,7 @@ render_header('Mis competiciones', 'socio-competiciones');
           <div class="ce-nadador__head">
             <div>
               <strong><?= e($c['nombre']) ?></strong>
-              <span class="text-muted text-sm"><?= date('d/m/Y', strtotime($c['fecha'])) ?><?= $c['lugar'] ? ' · ' . e($c['lugar']) : '' ?> · Piscina <?= e($c['piscina']) ?></span>
+              <span class="text-muted text-sm"><?= date('d/m/Y', strtotime($c['fecha'])) ?><?= $c['lugar'] ? ' · ' . e($c['lugar']) : '' ?> · Piscina <?= e($c['piscina']) ?><?= empty($c['oficial']) ? ' · No oficial' : '' ?><?php $catsSocio = ce_categorias($c); if ($catsSocio): ?> · <?= e(implode(', ', array_map('format_liga', $catsSocio))) ?><?php endif; ?></span>
             </div>
           </div>
           <?php if ($c['pruebas'] || $sinInscripcion): ?>

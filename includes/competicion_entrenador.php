@@ -66,6 +66,20 @@ function ce_validar_datos(array $d): array
         throw new InvalidArgumentException('La fecha "marcas desde" es posterior a "marcas hasta"');
     }
     $lugar = trim($d['lugar'] ?? '');
+    $cats = $d['categorias'] ?? [];
+    if (!is_array($cats)) $cats = [trim((string)$cats)];
+    $catsValidas = [];
+    foreach ($cats as $cat) {
+        $cat = trim((string)$cat);
+        if ($cat !== '' && in_array($cat, CE_LIGAS, true) && !in_array($cat, $catsValidas, true)) {
+            $catsValidas[] = $cat;
+        }
+    }
+    if (in_array('master', $catsValidas, true) && count($catsValidas) > 1) {
+        throw new InvalidArgumentException('La categoría Máster no se puede combinar con otras');
+    }
+    $catsOrden = [];
+    foreach (CE_LIGAS as $l) if (in_array($l, $catsValidas, true)) $catsOrden[] = $l;
     return [
         'nombre' => $nombre,
         'lugar' => $lugar !== '' ? $lugar : null,
@@ -74,17 +88,50 @@ function ce_validar_datos(array $d): array
         'marcas_desde' => $desde,
         'marcas_hasta' => $hasta,
         'minimas_fuente' => $fuente,
+        'oficial' => !empty($d['oficial']) ? 1 : 0,
+        'categorias' => $catsOrden ? implode(',', $catsOrden) : null,
     ];
+}
+
+// Categorías de una competición como array (orden de CE_LIGAS).
+function ce_categorias(array $comp): array
+{
+    $raw = explode(',', (string)($comp['categorias'] ?? ''));
+    $res = [];
+    foreach (CE_LIGAS as $l) if (in_array($l, $raw, true)) $res[] = $l;
+    return $res;
+}
+
+function ce_es_master(array $comp): bool
+{
+    return ce_categorias($comp) === ['master'];
+}
+
+// Año de referencia de la temporada activa: '2026-27' → 2027. Fallback: año actual + (mes >= 9 ? 1 : 0).
+function ce_anio_temporada(PDO $pdo): int
+{
+    $stmt = $pdo->prepare("SELECT valor FROM config WHERE clave = 'temporada_activa'");
+    $stmt->execute();
+    $valor = (string)$stmt->fetchColumn();
+    if (preg_match('/^(\d{4})/', $valor, $m)) return (int)$m[1] + 1;
+    return (int)date('Y') + ((int)date('n') >= 9 ? 1 : 0);
+}
+
+// Edad máster en la temporada: año de referencia − año de nacimiento; null si no hay fecha.
+function ce_edad_temporada(?string $fecha_nacimiento, int $anio_ref): ?int
+{
+    if (!$fecha_nacimiento || !preg_match('/^(\d{4})/', $fecha_nacimiento, $m)) return null;
+    return $anio_ref - (int)$m[1];
 }
 
 function crear_competicion_entrenador(PDO $pdo, array $datos, int $creado_por): int
 {
     $v = ce_validar_datos($datos);
     $stmt = $pdo->prepare('
-        INSERT INTO competicion_entrenador (nombre, lugar, fecha, piscina, marcas_desde, marcas_hasta, minimas_fuente, creado_por)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO competicion_entrenador (nombre, lugar, fecha, piscina, marcas_desde, marcas_hasta, minimas_fuente, oficial, categorias, creado_por)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ');
-    $stmt->execute([$v['nombre'], $v['lugar'], $v['fecha'], $v['piscina'], $v['marcas_desde'], $v['marcas_hasta'], $v['minimas_fuente'], $creado_por]);
+    $stmt->execute([$v['nombre'], $v['lugar'], $v['fecha'], $v['piscina'], $v['marcas_desde'], $v['marcas_hasta'], $v['minimas_fuente'], $v['oficial'], $v['categorias'], $creado_por]);
     return (int)$pdo->lastInsertId();
 }
 
@@ -93,9 +140,9 @@ function actualizar_competicion_entrenador(PDO $pdo, int $id, array $datos): voi
     $v = ce_validar_datos($datos);
     $pdo->prepare('
         UPDATE competicion_entrenador
-        SET nombre = ?, lugar = ?, fecha = ?, piscina = ?, marcas_desde = ?, marcas_hasta = ?, minimas_fuente = ?
+        SET nombre = ?, lugar = ?, fecha = ?, piscina = ?, marcas_desde = ?, marcas_hasta = ?, minimas_fuente = ?, oficial = ?, categorias = ?
         WHERE id = ?
-    ')->execute([$v['nombre'], $v['lugar'], $v['fecha'], $v['piscina'], $v['marcas_desde'], $v['marcas_hasta'], $v['minimas_fuente'], $id]);
+    ')->execute([$v['nombre'], $v['lugar'], $v['fecha'], $v['piscina'], $v['marcas_desde'], $v['marcas_hasta'], $v['minimas_fuente'], $v['oficial'], $v['categorias'], $id]);
 }
 
 function eliminar_competicion_entrenador(PDO $pdo, int $id): void
@@ -1077,7 +1124,7 @@ function listar_relevos(PDO $pdo, int $competicion_id): array
 
     $ids = array_column($relevos, 'id');
     $stmt = $pdo->prepare('
-        SELECT rn.relevo_id, rn.posicion, rn.parcial, u.id, u.nombre, u.sexo
+        SELECT rn.relevo_id, rn.posicion, rn.parcial, u.id, u.nombre, u.sexo, u.fecha_nacimiento
         FROM competicion_entrenador_relevo_nadadores rn
         JOIN users u ON u.id = rn.user_id
         WHERE rn.relevo_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')

@@ -1579,3 +1579,11 @@ table tbody tr:hover td { background: #fafcff; }
   .ce-nadador, .ce-relevo { padding: 14px; }
   .ce-series-bloque { padding: 14px; }
 }
+
+/* Tom Select múltiple (categorías de competición) */
+.ts-wrapper.multi .ts-control { border: 1.5px solid var(--gray-light); border-radius: var(--radius); padding: 6px 10px; font-size: 14px; min-height: 42px; box-shadow: none; }
+.ts-wrapper.multi.focus .ts-control { border-color: var(--blue); box-shadow: none; }
+.ts-wrapper.multi .ts-control > .item { background: #eef2ff; color: var(--blue); border: none; border-radius: 4px; font-weight: 600; padding: 2px 4px 2px 8px; }
+.ts-wrapper.multi .ts-control > .item .remove { border-left: none; color: var(--blue); opacity: .7; }
+.ts-wrapper.multi .ts-control > .item .remove:hover { background: transparent; opacity: 1; }
+.ts-dropdown .option input[type="checkbox"] { margin-right: 8px; }

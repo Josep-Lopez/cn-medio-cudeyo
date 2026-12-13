@@ -283,7 +283,7 @@ $competiciones = listar_competiciones_entrenador($pdo);
 // Formulario de datos de la competición (nueva o edición)
 function ce_form_datos(?array $comp): void
 {
-    $c = $comp ?? ['nombre' => '', 'lugar' => '', 'fecha' => date('Y-m-d'), 'piscina' => '25m', 'marcas_desde' => '', 'marcas_hasta' => '', 'minimas_fuente' => 'ninguna'];
+    $c = $comp ?? ['nombre' => '', 'lugar' => '', 'fecha' => date('Y-m-d'), 'piscina' => '25m', 'marcas_desde' => '', 'marcas_hasta' => '', 'minimas_fuente' => 'ninguna', 'oficial' => 1, 'categorias' => null];
 ?>
 <form method="POST" action="/admin/competiciones" class="card" style="padding:24px;max-width:640px;">
   <?= csrf_field() ?>
@@ -330,6 +330,41 @@ function ce_form_datos(?array $comp): void
       <?php endforeach; ?>
     </select>
     <p class="text-muted text-sm" style="margin:6px 0 0;">«Propias» se introducen en la pestaña Mínimas (por prueba, piscina, sexo y año de nacimiento).</p>
+  </div>
+  <div class="form-group">
+    <label class="form-label" for="ce-categorias">Categorías</label>
+    <select name="categorias[]" id="ce-categorias" multiple placeholder="Elige categorías…">
+      <?php $catsSel = ce_categorias($c); foreach (CE_LIGAS as $l): ?>
+        <option value="<?= $l ?>" <?= in_array($l, $catsSel, true) ? 'selected' : '' ?>><?= e(format_liga($l)) ?></option>
+      <?php endforeach; ?>
+    </select>
+    <p class="text-muted text-sm" style="margin:6px 0 0;">Puedes elegir varias. Máster va siempre sola.</p>
+  </div>
+  <script>
+  // Tom Select se carga en el footer: se inicializa cuando el DOM está listo
+  document.addEventListener('DOMContentLoaded', function () {
+    var el = document.getElementById('ce-categorias');
+    if (!el || typeof TomSelect === 'undefined') return;
+    new TomSelect(el, {
+      plugins: ['remove_button', 'checkbox_options'],
+      hideSelected: false,
+      closeAfterSelect: false,
+      // Máster es exclusiva: al elegirla se quitan las demás; al elegir otra se quita Máster
+      onItemAdd: function (value) {
+        var ts = this;
+        ts.items.slice().forEach(function (v) {
+          if (v !== value && (value === 'master' || v === 'master')) ts.removeItem(v, true);
+        });
+        ts.refreshOptions(false);
+      }
+    });
+  });
+  </script>
+  <div class="form-group">
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+      <input type="checkbox" name="oficial" value="1" <?= !empty($c['oficial']) ? 'checked' : '' ?>>
+      Competición oficial
+    </label>
   </div>
   <div style="display:flex;gap:12px;">
     <button type="submit" class="btn btn-primary"><?= $comp ? 'Guardar cambios' : 'Crear' ?></button>
@@ -419,7 +454,7 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
 <?php render_flash(); ?>
 
 <div class="card mb-6 ce-resumen">
-  <div><i class="bi bi-calendar3"></i> <?= date('d/m/Y', strtotime($comp['fecha'])) ?><?php if ($comp['lugar']): ?> · <?= e($comp['lugar']) ?><?php endif; ?> · Piscina <?= e($comp['piscina']) ?></div>
+  <div><i class="bi bi-calendar3"></i> <?= date('d/m/Y', strtotime($comp['fecha'])) ?><?php if ($comp['lugar']): ?> · <?= e($comp['lugar']) ?><?php endif; ?> · Piscina <?= e($comp['piscina']) ?> · <?= !empty($comp['oficial']) ? 'Oficial' : 'No oficial' ?><?php $catsComp = ce_categorias($comp); if ($catsComp): ?> · <?= e(implode(', ', array_map('format_liga', $catsComp))) ?><?php endif; ?></div>
   <div class="text-muted text-sm">
     <?= e(CE_MINIMAS_FUENTES[$comp['minimas_fuente']]) ?>
     <?php if ($comp['marcas_desde'] || $comp['marcas_hasta']): ?>
@@ -846,6 +881,8 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
         $editId = (int)($_GET['relevo'] ?? 0);
         $edit = $editId ? obtener_relevo($pdo, $editId) : null;
         if ($edit && (int)$edit['competicion_id'] !== $cid) $edit = null;
+        $esMaster = ce_es_master($comp);
+        $anioRef = $esMaster ? ce_anio_temporada($pdo) : 0;
 ?>
 <?php ob_start(); ?>
 <?php if (!$convocados): ?>
@@ -888,8 +925,8 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
       <div class="d-flex gap-2">
         <select name="postas[<?= $pos ?>]" class="form-control relevo-posta" style="flex:1;min-width:0;">
           <option value="">— Sin asignar —</option>
-          <?php foreach ($convocados as $n): ?>
-            <option value="<?= (int)$n['id'] ?>" data-sexo="<?= e($n['sexo']) ?>" <?= ($rv['postas'][$pos] ?? 0) === (int)$n['id'] ? 'selected' : '' ?>><?= e($n['nombre']) ?> (<?= e($n['sexo']) ?>)</option>
+          <?php foreach ($convocados as $n): $nEdad = $esMaster ? ce_edad_temporada($n['fecha_nacimiento'] ?? null, $anioRef) : null; ?>
+            <option value="<?= (int)$n['id'] ?>" data-sexo="<?= e($n['sexo']) ?>" <?= ($rv['postas'][$pos] ?? 0) === (int)$n['id'] ? 'selected' : '' ?>><?= e($n['nombre']) ?> (<?= $esMaster ? e($n['sexo']) . ', ' . ($nEdad !== null ? $nEdad . ' años' : 'edad ?') : e($n['sexo']) ?>)</option>
           <?php endforeach; ?>
         </select>
         <input type="text" name="parciales[<?= $pos ?>]" class="form-control" maxlength="20" placeholder="Tiempo" inputmode="decimal" title="Tiempo de la posta (opcional)" value="<?= e($rv['parciales'][$pos] ?? '') ?>" style="width:90px;flex:none;">
@@ -938,6 +975,9 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
 <?php endif; ?>
 <?php $htmlFormRelevo = ob_get_clean();
     if ($edit) echo $htmlFormRelevo; ?>
+<?php if ($esMaster): ?>
+<p class="text-muted text-sm">Competición máster: edad de la temporada <?= ($anioRef-1) . '/' . substr($anioRef, 2) ?> (año <?= $anioRef ?> − año de nacimiento).</p>
+<?php endif; ?>
 <?php if ($relevos): ?>
 <div class="ce-relevos">
   <?php foreach ($relevos as $r):
@@ -965,6 +1005,9 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
         <tr>
           <td class="ce-relevo__posta">
             <?= $p ? e($p['nombre']) : '<span class="text-muted">— sin asignar —</span>' ?>
+            <?php if ($esMaster && $p): $edad = ce_edad_temporada($p['fecha_nacimiento'] ?? null, $anioRef); ?>
+              <span class="text-muted text-sm">(<?= $edad !== null ? $edad . ' años' : 'edad ?' ?>)</span>
+            <?php endif; ?>
             <span class="text-muted text-sm">
               <?= e(relevo_nombre_posta($r['prueba'], $pos)) ?>
               <?php if ($p): ?>
@@ -983,6 +1026,13 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
     </table>
     <div class="ce-relevo__foot">
       <span>Estimado (<?= e($comp['piscina']) ?>): <strong><?= $est['total'] !== null ? e(segundos_a_tiempo($est['total'])) : '—' ?></strong></span>
+      <?php if ($esMaster): $sumaEdades = 0; $asignados = 0; $faltanFechas = false;
+            foreach ($r['postas'] as $pp): if (!$pp) continue; $asignados++;
+                $ed = ce_edad_temporada($pp['fecha_nacimiento'] ?? null, $anioRef);
+                if ($ed === null) $faltanFechas = true; else $sumaEdades += $ed;
+            endforeach; ?>
+        <span>Suma de edades: <strong><?= $asignados ? $sumaEdades : '—' ?></strong><?php if ($asignados && $faltanFechas): ?> <span class="text-muted text-sm">(faltan fechas de nacimiento)</span><?php endif; ?></span>
+      <?php endif; ?>
       <span class="ce-relevo__resultado">
         <label>Resultado <input type="text" name="tiempo" class="form-control ce-relevo-tiempo" maxlength="20" inputmode="decimal" placeholder="2:05.43" value="<?= e($r['tiempo'] ?? '') ?>"></label>
           <?php if ($r['tiempo'] && $est['total'] !== null): $d = (float)$r['tiempo_seg'] - $est['total']; ?>
@@ -1312,13 +1362,14 @@ document.querySelectorAll('.js-hilo-nuevo').forEach(function (d) {
   <div class="card">
     <div class="table-wrapper">
       <table>
-        <thead><tr><th>Fecha</th><th>Nombre</th><th>Lugar</th><th>Piscina</th><th>Convocados</th><th>Convocatoria</th><th>Relevos</th><th>Tiempos</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Nombre</th><th>Oficial</th><th>Lugar</th><th>Piscina</th><th>Convocados</th><th>Convocatoria</th><th>Relevos</th><th>Tiempos</th><th></th></tr></thead>
         <tbody>
           <?php foreach ($competiciones as $c): ?>
             <?php $pasada = $c['fecha'] < $hoy; ?>
             <tr<?= $pasada ? ' class="ce-fila-pasada"' : '' ?>>
               <td><?= date('d/m/Y', strtotime($c['fecha'])) ?></td>
-              <td style="font-weight:600;"><?= e($c['nombre']) ?><?php if ($pasada): ?> <span class="ce-badge ce-badge--lejos">Celebrada</span><?php endif; ?></td>
+              <td style="font-weight:600;"><?= e($c['nombre']) ?><?php foreach (ce_categorias($c) as $l): ?> <span class="ce-badge ce-badge--ok"><?= e(format_liga($l)) ?></span><?php endforeach; ?><?php if ($pasada): ?> <span class="ce-badge ce-badge--lejos">Celebrada</span><?php endif; ?></td>
+              <td><?= !empty($c['oficial']) ? '<span class="ce-badge ce-badge--ok">Sí</span>' : '<span class="ce-badge ce-badge--lejos">No</span>' ?></td>
               <td class="text-muted"><?= e($c['lugar'] ?? '—') ?></td>
               <td><?= e($c['piscina']) ?></td>
               <td><?= (int)$c['num_convocados'] ?></td>
