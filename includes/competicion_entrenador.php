@@ -177,7 +177,28 @@ function obtener_tiempo_entrenador(PDO $pdo, int $id): ?array
     return $row ?: null;
 }
 
-// Guarda el tiempo en la competición y también como marca (para ranking, perfil y récords).
+// Crea (o mejora) la marca de un tiempo de competición. Devuelve el id si la marca es nuestra
+// (recién creada); null si ya existía una con esa clave (no se enlaza).
+function ce_crear_marca_tiempo(PDO $pdo, array $comp, int $userId, string $prueba, string $piscina, string $tiempoStr, float $secs): ?int
+{
+    $lugar = trim((string)($comp['lugar'] ?? '')) ?: $comp['nombre'];
+    $stmt = $pdo->prepare('SELECT id, tiempo_seg FROM marcas WHERE user_id = ? AND prueba = ? AND piscina = ? AND fecha_marca = ? AND lugar = ?');
+    $stmt->execute([$userId, $prueba, $piscina, $comp['fecha'], $lugar]);
+    $prev = $stmt->fetch();
+    if (!$prev) {
+        $pdo->prepare('INSERT INTO marcas (user_id, prueba, piscina, tiempo, tiempo_seg, fecha_marca, lugar) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$userId, $prueba, $piscina, $tiempoStr, $secs, $comp['fecha'], $lugar]);
+        return (int)$pdo->lastInsertId();
+    }
+    if ($secs < (float)$prev['tiempo_seg']) {
+        $pdo->prepare('UPDATE marcas SET tiempo = ?, tiempo_seg = ?, updated_at = NOW() WHERE id = ?')
+            ->execute([$tiempoStr, $secs, $prev['id']]);
+    }
+    return null;
+}
+
+// Guarda el tiempo en la competición y, si la competición es oficial, también como marca
+// (para ranking, perfil y récords). Las competiciones no oficiales no crean marca.
 // La marca usa fecha y lugar de la competición. Si ya hay una con esa clave se queda la mejor
 // y no se enlaza (no es nuestra, no se borra con el tiempo).
 function agregar_tiempo_entrenador(PDO $pdo, array $data): int
@@ -202,22 +223,10 @@ function agregar_tiempo_entrenador(PDO $pdo, array $data): int
     }
     $parciales = trim($data['parciales'] ?? '');
     $userId = (int)$data['user_id'];
-    $lugar = trim((string)($comp['lugar'] ?? '')) ?: $comp['nombre'];
 
     $pdo->beginTransaction();
     try {
-        $stmt = $pdo->prepare('SELECT id, tiempo_seg FROM marcas WHERE user_id = ? AND prueba = ? AND piscina = ? AND fecha_marca = ? AND lugar = ?');
-        $stmt->execute([$userId, $data['prueba'], $data['piscina'], $comp['fecha'], $lugar]);
-        $prev = $stmt->fetch();
-        $marcaId = null;
-        if (!$prev) {
-            $pdo->prepare('INSERT INTO marcas (user_id, prueba, piscina, tiempo, tiempo_seg, fecha_marca, lugar) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                ->execute([$userId, $data['prueba'], $data['piscina'], $tiempoStr, $secs, $comp['fecha'], $lugar]);
-            $marcaId = (int)$pdo->lastInsertId();
-        } elseif ($secs < (float)$prev['tiempo_seg']) {
-            $pdo->prepare('UPDATE marcas SET tiempo = ?, tiempo_seg = ?, updated_at = NOW() WHERE id = ?')
-                ->execute([$tiempoStr, $secs, $prev['id']]);
-        }
+        $marcaId = !empty($comp['oficial']) ? ce_crear_marca_tiempo($pdo, $comp, $userId, $data['prueba'], $data['piscina'], $tiempoStr, $secs) : null;
 
         $stmt = $pdo->prepare('
             INSERT INTO competicion_entrenador_tiempos
@@ -323,7 +332,7 @@ function ce_importar_tiempos_rfen_recientes(PDO $pdo): array
 function listar_tiempos_socio(PDO $pdo, int $user_id): array
 {
     $stmt = $pdo->prepare('
-        SELECT t.*, c.nombre AS competicion_nombre, c.fecha AS competicion_fecha
+        SELECT t.*, c.nombre AS competicion_nombre, c.fecha AS competicion_fecha, c.oficial AS competicion_oficial
         FROM competicion_entrenador_tiempos t
         JOIN competicion_entrenador c ON c.id = t.competicion_id
         WHERE t.user_id = ?
@@ -479,6 +488,42 @@ function sincronizar_marcas_competicion(PDO $pdo, array $comp): void
         SET m.fecha_marca = ?, m.lugar = ?
         WHERE t.competicion_id = ?
     ')->execute([$comp['fecha'], $lugar, $comp['id']]);
+}
+
+// Oficial ↔ no oficial: las no oficiales no tienen marcas (no cuentan en ranking, récords ni perfil).
+// Idempotente: se llama siempre que se guardan los datos de la competición.
+function sincronizar_oficial_competicion(PDO $pdo, array $comp): void
+{
+    $pdo->beginTransaction();
+    try {
+        if (empty($comp['oficial'])) {
+            $stmt = $pdo->prepare('SELECT marca_id FROM competicion_entrenador_tiempos WHERE competicion_id = ? AND marca_id IS NOT NULL');
+            $stmt->execute([$comp['id']]);
+            $ids = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+
+            $pdo->prepare('UPDATE competicion_entrenador_tiempos SET marca_id = NULL WHERE competicion_id = ?')
+                ->execute([$comp['id']]);
+
+            if ($ids) {
+                $placeholders = implode(', ', array_fill(0, count($ids), '?'));
+                $pdo->prepare('DELETE FROM marcas WHERE id IN (' . $placeholders . ')')->execute($ids);
+            }
+        } else {
+            $stmt = $pdo->prepare("SELECT id, user_id, prueba, piscina, tiempo, tiempo_seg FROM competicion_entrenador_tiempos WHERE competicion_id = ? AND marca_id IS NULL AND (origen IS NULL OR origen <> 'rfen')");
+            $stmt->execute([$comp['id']]);
+            $upd = $pdo->prepare('UPDATE competicion_entrenador_tiempos SET marca_id = ? WHERE id = ?');
+            foreach ($stmt->fetchAll() as $row) {
+                $mid = ce_crear_marca_tiempo($pdo, $comp, (int)$row['user_id'], $row['prueba'], $row['piscina'], $row['tiempo'], (float)$row['tiempo_seg']);
+                if ($mid) {
+                    $upd->execute([$mid, $row['id']]);
+                }
+            }
+        }
+        $pdo->commit();
+    } catch (Throwable $ex) {
+        $pdo->rollBack();
+        throw $ex;
+    }
 }
 
 // Quita al nadador de la convocatoria: sus pruebas caen por FK; las postas de relevo se borran aquí.

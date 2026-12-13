@@ -168,7 +168,7 @@ render_header('Mis competiciones', 'socio-competiciones');
                 <td><?= date('d/m/Y', strtotime($t['competicion_fecha'])) ?></td>
                 <td><?= e($t['competicion_nombre']) ?></td>
                 <td><?= e(format_prueba($t['prueba'])) ?></td>
-                <td style="font-weight:600;"><?= e($t['tiempo']) ?></td>
+                <td style="font-weight:600;"><?= e($t['tiempo']) ?><?php if (empty($t['competicion_oficial'])): ?> <span class="ce-badge ce-badge--lejos">No oficial</span><?php endif; ?></td>
                 <td><a href="/socio/competicion_tiempo?id=<?= (int)$t['id'] ?>" class="btn btn-gray btn-sm">Ver →</a><?= isset($nuevosT[(int)$t['id']]) ? ' <span class="badge badge-blue">Nuevo</span>' : '' ?></td>
               </tr>
             <?php endforeach; ?>

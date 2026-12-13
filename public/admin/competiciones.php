@@ -60,6 +60,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'editar':
                 actualizar_competicion_entrenador($pdo, $competicionId, $_POST);
                 $comp = obtener_competicion_entrenador($pdo, $competicionId);
+                sincronizar_oficial_competicion($pdo, $comp);
                 sincronizar_marcas_competicion($pdo, $comp);
                 recalcular_marcas_convocatoria($pdo, $comp);
                 flash('Datos guardados. Marcas de inscripción recalculadas.', 'success');
@@ -1175,6 +1176,9 @@ render_admin_layout('competiciones', function() use ($accion, $verId, $tab, $com
       </script>
     <?php endif; ?>
   </div>
+  <?php if (empty($comp['oficial'])): ?>
+    <p class="text-muted text-sm" style="margin:8px 0 0;"><span class="ce-badge ce-badge--lejos">No oficial</span> Estos tiempos no cuentan en ranking, récords ni en el perfil de los nadadores.</p>
+  <?php endif; ?>
   <p class="text-muted text-sm" style="margin:8px 0 16px;">
     Los tiempos de los convocados se importan solos de RFEN cada semana (competiciones de los últimos <?= CE_RFEN_DIAS_SINCRONIZAR ?> días). Los parciales no vienen de RFEN.
   </p>
