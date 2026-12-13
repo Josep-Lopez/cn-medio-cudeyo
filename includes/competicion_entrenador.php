@@ -508,6 +508,17 @@ function sincronizar_oficial_competicion(PDO $pdo, array $comp): void
                 $placeholders = implode(', ', array_fill(0, count($ids), '?'));
                 $pdo->prepare('DELETE FROM marcas WHERE id IN (' . $placeholders . ')')->execute($ids);
             }
+
+            // Marcas sin enlazar que son copia exacta de un tiempo manual de esta competición
+            // (mismo nadador, prueba, piscina, fecha, lugar y tiempo): también fuera
+            $lugar = trim((string)($comp['lugar'] ?? '')) ?: $comp['nombre'];
+            $pdo->prepare("
+                DELETE m FROM marcas m
+                JOIN competicion_entrenador_tiempos t
+                  ON t.user_id = m.user_id AND t.prueba = m.prueba AND t.piscina = m.piscina
+                WHERE t.competicion_id = ? AND t.origen = 'manual'
+                  AND m.fecha_marca = ? AND m.lugar = ? AND ABS(m.tiempo_seg - t.tiempo_seg) < 0.005
+            ")->execute([$comp['id'], $comp['fecha'], $lugar]);
         } else {
             $stmt = $pdo->prepare("SELECT id, user_id, prueba, piscina, tiempo, tiempo_seg FROM competicion_entrenador_tiempos WHERE competicion_id = ? AND marca_id IS NULL AND (origen IS NULL OR origen <> 'rfen')");
             $stmt->execute([$comp['id']]);
