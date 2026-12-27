@@ -12,7 +12,7 @@ function es_staff_entrenos(): bool
     return is_admin() || user_tiene_cargo('director_tecnico') || user_tiene_cargo('entrenador');
 }
 
-function listar_entrenos(PDO $pdo, int $grupo_id = 0): array
+function listar_entrenos(PDO $pdo, int $grupo_id = 0, int $user_id = 0): array
 {
     $sql = '
         SELECT e.*,
@@ -20,15 +20,22 @@ function listar_entrenos(PDO $pdo, int $grupo_id = 0): array
                (SELECT GROUP_CONCAT(u.nombre ORDER BY u.nombre SEPARATOR \', \')
                 FROM entreno_nadadores en JOIN users u ON u.id = en.user_id
                 WHERE en.entreno_id = e.id) AS nadadores,
-               (SELECT COUNT(*) FROM entreno_archivos a WHERE a.entreno_id = e.id) AS num_archivos
+               (SELECT COUNT(*) FROM entreno_archivos a WHERE a.entreno_id = e.id) AS num_archivos,
+               (NOT EXISTS (SELECT 1 FROM entreno_grupos x WHERE x.entreno_id = e.id)
+                AND NOT EXISTS (SELECT 1 FROM entreno_nadadores y WHERE y.entreno_id = e.id)) AS es_borrador
         FROM entrenos e
         LEFT JOIN entreno_grupos eg ON eg.entreno_id = e.id
         LEFT JOIN grupos_entrenamiento g ON g.id = eg.grupo_id';
     $params = [];
+    $where = [];
     if ($grupo_id > 0) {
-        $sql .= ' WHERE e.id IN (SELECT entreno_id FROM entreno_grupos WHERE grupo_id = ?)';
+        $where[] = 'e.id IN (SELECT entreno_id FROM entreno_grupos WHERE grupo_id = ?)';
         $params[] = $grupo_id;
     }
+    // Los borradores de otros entrenadores no se ven.
+    $where[] = '(e.creado_por = ? OR EXISTS (SELECT 1 FROM entreno_grupos x2 WHERE x2.entreno_id = e.id) OR EXISTS (SELECT 1 FROM entreno_nadadores y2 WHERE y2.entreno_id = e.id))';
+    $params[] = $user_id;
+    $sql .= ' WHERE ' . implode(' AND ', $where);
     $sql .= ' GROUP BY e.id ORDER BY e.fecha DESC, e.id DESC';
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
@@ -98,7 +105,8 @@ function validar_datos_entreno(string $titulo, string $fecha): array
 }
 
 // Sustituye los destinatarios (grupos y/o nadadores). Llamar dentro de una transacción.
-function guardar_destinatarios_entreno(PDO $pdo, int $entreno_id, array $grupo_ids, array $nadador_ids): void
+// Devuelve el número de destinatarios; si es 0 el entreno queda como borrador (compartido_at NULL).
+function guardar_destinatarios_entreno(PDO $pdo, int $entreno_id, array $grupo_ids, array $nadador_ids): int
 {
     $limpiar = fn(array $ids) => array_unique(array_filter(array_map('intval', $ids)));
     $permitidos = array_map('intval', array_column(listar_nadadores_para_entreno($pdo, nadadores_de_entreno($pdo, $entreno_id)), 'id'));
@@ -116,7 +124,22 @@ function guardar_destinatarios_entreno(PDO $pdo, int $entreno_id, array $grupo_i
         $stmt->execute([$entreno_id, $uid]);
         $n++;
     }
-    if (!$n) throw new InvalidArgumentException('Elige al menos un grupo o un nadador');
+    if ($n > 0) {
+        $pdo->prepare('UPDATE entrenos SET compartido_at = COALESCE(compartido_at, NOW()) WHERE id = ?')->execute([$entreno_id]);
+    } else {
+        $pdo->prepare('UPDATE entrenos SET compartido_at = NULL WHERE id = ?')->execute([$entreno_id]);
+    }
+    return $n;
+}
+
+function entreno_es_borrador(PDO $pdo, int $entreno_id): bool
+{
+    $stmt = $pdo->prepare('
+        SELECT NOT EXISTS (SELECT 1 FROM entreno_grupos WHERE entreno_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM entreno_nadadores WHERE entreno_id = ?)
+    ');
+    $stmt->execute([$entreno_id, $entreno_id]);
+    return (bool)$stmt->fetchColumn();
 }
 
 function crear_entreno(PDO $pdo, string $titulo, string $fecha, ?string $descripcion, array $grupo_ids, array $nadador_ids, int $creado_por): int
@@ -271,10 +294,90 @@ const ENTRENO_VISIBLE_SQL = 'EXISTS (
         OR EXISTS (
             SELECT 1 FROM entreno_grupos eg
             JOIN grupo_nadadores gn ON gn.grupo_id = eg.grupo_id
-            WHERE eg.entreno_id = e.id AND gn.user_id = vu.id AND e.created_at >= gn.added_at
+            WHERE eg.entreno_id = e.id AND gn.user_id = vu.id AND e.compartido_at >= gn.added_at
         )
     )
 )';
+
+// Entrenos entre dos fechas para el calendario: todos los compartidos + los borradores propios (como la lista).
+function listar_entrenos_calendario(PDO $pdo, int $user_id, string $desde, string $hasta): array
+{
+    $stmt = $pdo->prepare('
+        SELECT e.id, e.fecha, e.titulo,
+               (NOT EXISTS (SELECT 1 FROM entreno_grupos x WHERE x.entreno_id = e.id)
+                AND NOT EXISTS (SELECT 1 FROM entreno_nadadores y WHERE y.entreno_id = e.id)) AS es_borrador
+        FROM entrenos e
+        WHERE e.fecha BETWEEN ? AND ?
+          AND (e.creado_por = ?
+               OR EXISTS (SELECT 1 FROM entreno_grupos x2 WHERE x2.entreno_id = e.id)
+               OR EXISTS (SELECT 1 FROM entreno_nadadores y2 WHERE y2.entreno_id = e.id))
+        ORDER BY e.fecha, e.id
+    ');
+    $stmt->execute([$desde, $hasta, $user_id]);
+    $por_fecha = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $por_fecha[$row['fecha']][] = [
+            'id' => (int)$row['id'],
+            'titulo' => $row['titulo'],
+            'es_borrador' => (int)$row['es_borrador'],
+        ];
+    }
+    return $por_fecha;
+}
+
+// Objetivos privados del entrenador: ['dia' => ['Y-m-d' => texto], 'semana' => ['Y-m-d(lunes)' => texto]]
+function objetivos_entreno_rango(PDO $pdo, int $user_id, string $desde, string $hasta): array
+{
+    $stmt = $pdo->prepare('
+        SELECT tipo, fecha, texto
+        FROM entreno_objetivos
+        WHERE user_id = ? AND fecha BETWEEN ? AND ?
+    ');
+    $stmt->execute([$user_id, $desde, $hasta]);
+    $res = ['dia' => [], 'semana' => []];
+    foreach ($stmt->fetchAll() as $row) {
+        if ($row['tipo'] === 'dia' || $row['tipo'] === 'semana') {
+            $res[$row['tipo']][$row['fecha']] = $row['texto'];
+        }
+    }
+    return $res;
+}
+
+function lunes_de(string $fecha): string
+{
+    $d = new DateTimeImmutable($fecha);
+    $dow = (int)$d->format('N');
+    return $d->modify('-' . ($dow - 1) . ' days')->format('Y-m-d');
+}
+
+// Guarda (o borra si el texto queda vacío) un objetivo. Para 'semana' normaliza la fecha al lunes.
+function guardar_objetivo_entreno(PDO $pdo, int $user_id, string $tipo, string $fecha, string $texto): void
+{
+    if (!in_array($tipo, ['dia', 'semana'], true)) {
+        throw new InvalidArgumentException('Tipo de objetivo no válido');
+    }
+    $d = DateTime::createFromFormat('Y-m-d', $fecha);
+    if (!$d || $d->format('Y-m-d') !== $fecha) {
+        throw new InvalidArgumentException('Fecha no válida');
+    }
+    if ($tipo === 'semana') {
+        $fecha = lunes_de($fecha);
+    }
+    $texto = trim($texto);
+    if (mb_strlen($texto) > 2000) {
+        throw new InvalidArgumentException('El texto no puede superar los 2000 caracteres');
+    }
+    if ($texto === '') {
+        $pdo->prepare('DELETE FROM entreno_objetivos WHERE user_id = ? AND tipo = ? AND fecha = ?')
+            ->execute([$user_id, $tipo, $fecha]);
+        return;
+    }
+    $pdo->prepare('
+        INSERT INTO entreno_objetivos (user_id, tipo, fecha, texto)
+        VALUES (?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE texto = VALUES(texto)
+    ')->execute([$user_id, $tipo, $fecha, $texto]);
+}
 
 function listar_entrenos_nadador(PDO $pdo, int $user_id, int $limite = 0): array
 {

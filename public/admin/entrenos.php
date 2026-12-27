@@ -16,19 +16,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     csrf_verify();
     $accion = $_POST['accion'] ?? '';
+    $uid = (int)current_user()['id'];
+
+    if ($accion === 'guardar_objetivo') {
+        $texto = (string)($_POST['texto'] ?? '');
+        try {
+            guardar_objetivo_entreno($pdo, $uid, $_POST['tipo'] ?? '', $_POST['fecha'] ?? '', $texto);
+            flash(trim($texto) === '' ? 'Objetivo borrado.' : 'Objetivo guardado.', 'success');
+        } catch (Throwable $ex) {
+            flash('Error: ' . $ex->getMessage(), 'danger');
+        }
+        $mes = is_string($_POST['mes'] ?? null) ? $_POST['mes'] : '';
+        if (!preg_match('/^\d{4}-\d{2}$/', $mes)) {
+            $mes = date('Y-m');
+        }
+        header('Location: /admin/entrenos?mes=' . $mes);
+        exit;
+    }
 
     if ($accion === 'crear') {
         try {
             $id = crear_entreno($pdo, $_POST['titulo'] ?? '', $_POST['fecha'] ?? '', $_POST['descripcion'] ?? null,
-                (array)($_POST['grupos'] ?? []), (array)($_POST['nadadores'] ?? []), (int)current_user()['id']);
+                (array)($_POST['grupos'] ?? []), (array)($_POST['nadadores'] ?? []), $uid);
         } catch (Throwable $ex) {
             flash('Error: ' . $ex->getMessage(), 'danger');
             header('Location: /admin/entrenos?accion=nuevo');
             exit;
         }
         $errores = subir_archivos_entreno($pdo, $id, $_FILES['archivos'] ?? []);
+        $borrador = entreno_es_borrador($pdo, $id);
         if ($errores) {
-            flash('Entreno publicado, pero algunos archivos no se subieron: ' . implode(' · ', $errores), 'warning');
+            flash(($borrador ? 'Entreno guardado como borrador (solo lo ves tú), pero algunos archivos no se subieron: ' : 'Entreno publicado, pero algunos archivos no se subieron: ') . implode(' · ', $errores), 'warning');
+        } elseif ($borrador) {
+            flash('Entreno guardado como borrador (solo lo ves tú).', 'success');
         } else {
             flash('Entreno publicado.', 'success');
         }
@@ -38,12 +58,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($accion === 'editar') {
         $id = (int)$_POST['id'];
+        $entreno = obtener_entreno($pdo, $id);
+        if (!$entreno || (entreno_es_borrador($pdo, $id) && (int)$entreno['creado_por'] !== $uid)) {
+            flash('Entreno no encontrado.', 'danger');
+            header('Location: /admin/entrenos');
+            exit;
+        }
         try {
             actualizar_entreno($pdo, $id, $_POST['titulo'] ?? '', $_POST['fecha'] ?? '', $_POST['descripcion'] ?? null,
                 (array)($_POST['grupos'] ?? []), (array)($_POST['nadadores'] ?? []));
             $errores = subir_archivos_entreno($pdo, $id, $_FILES['archivos'] ?? []);
+            $borrador = entreno_es_borrador($pdo, $id);
             if ($errores) {
-                flash('Cambios guardados, pero algunos archivos no se subieron: ' . implode(' · ', $errores), 'warning');
+                flash(($borrador ? 'Entreno guardado como borrador (solo lo ves tú), pero algunos archivos no se subieron: ' : 'Cambios guardados, pero algunos archivos no se subieron: ') . implode(' · ', $errores), 'warning');
+            } elseif ($borrador) {
+                flash('Entreno guardado como borrador (solo lo ves tú).', 'success');
             } else {
                 flash('Entreno actualizado.', 'success');
             }
@@ -56,6 +85,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($accion === 'eliminar_archivo') {
         $id = (int)$_POST['id'];
+        $entreno = obtener_entreno($pdo, $id);
+        if (!$entreno || (entreno_es_borrador($pdo, $id) && (int)$entreno['creado_por'] !== $uid)) {
+            flash('Entreno no encontrado.', 'danger');
+            header('Location: /admin/entrenos');
+            exit;
+        }
         $a = obtener_archivo_entreno($pdo, (int)$_POST['archivo_id']);
         if ($a && (int)$a['entreno_id'] === $id) {
             eliminar_archivo_entreno($pdo, (int)$a['id']);
@@ -66,7 +101,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($accion === 'eliminar') {
-        eliminar_entreno($pdo, (int)$_POST['id']);
+        $id = (int)$_POST['id'];
+        $entreno = obtener_entreno($pdo, $id);
+        if (!$entreno || (entreno_es_borrador($pdo, $id) && (int)$entreno['creado_por'] !== $uid)) {
+            flash('Entreno no encontrado.', 'danger');
+            header('Location: /admin/entrenos');
+            exit;
+        }
+        eliminar_entreno($pdo, $id);
         flash('Entreno eliminado.', 'success');
         header('Location: /admin/entrenos');
         exit;
@@ -77,15 +119,22 @@ $accion = $_GET['accion'] ?? '';
 $verId = isset($_GET['ver']) ? (int)$_GET['ver'] : 0;
 $filtroGrupo = (int)($_GET['grupo'] ?? 0);
 $grupos = listar_grupos($pdo);
+$uid = (int)current_user()['id'];
+$vista = ($_GET['vista'] ?? '') === 'lista' ? 'lista' : 'calendario';
 
 render_header('Entrenos', 'admin-entrenos');
-render_admin_layout('entrenos', function() use ($accion, $verId, $filtroGrupo, $grupos, $pdo) {
+render_admin_layout('entrenos', function() use ($accion, $verId, $filtroGrupo, $grupos, $pdo, $uid, $vista) {
 
     // Formulario común a nuevo/editar
     $form = function(?array $entreno, array $seleccionados, array $nadSel) use ($grupos, $pdo) {
         $nadadores = listar_nadadores_para_entreno($pdo, $entreno ? $nadSel : []);
         // Los elegidos primero
         usort($nadadores, fn($a, $b) => in_array((int)$b['id'], $nadSel, true) <=> in_array((int)$a['id'], $nadSel, true));
+        $fechaDefault = date('Y-m-d');
+        $fechaGet = is_string($_GET['fecha'] ?? null) ? $_GET['fecha'] : '';
+        if (!$entreno && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $fechaGet, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+            $fechaDefault = $fechaGet;
+        }
 ?>
   <?= csrf_field() ?>
   <div class="form-group">
@@ -96,8 +145,9 @@ render_admin_layout('entrenos', function() use ($accion, $verId, $filtroGrupo, $
   <div class="form-group">
     <label class="form-label">Fecha del entreno *</label>
     <input type="date" name="fecha" class="form-control" required style="max-width:200px;"
-           value="<?= e($entreno['fecha'] ?? date('Y-m-d')) ?>">
+           value="<?= e($entreno['fecha'] ?? $fechaDefault) ?>">
   </div>
+  <h3 style="margin:8px 0 4px;">Compartir con</h3>
   <div class="form-group">
     <label class="form-label">Grupos</label>
     <?php if (!$grupos): ?>
@@ -125,7 +175,7 @@ render_admin_layout('entrenos', function() use ($accion, $verId, $filtroGrupo, $
         </label>
       <?php endforeach; ?>
     </div>
-    <p class="text-muted text-sm" style="margin-top:6px;"><strong id="entreno-nad-num">0</strong> elegidos. Elige al menos un grupo o un nadador; si solo eliges nadadores, solo lo verán ellos.</p>
+    <p class="text-muted text-sm" style="margin-top:6px;"><strong id="entreno-nad-num">0</strong> elegidos. Si no eliges ningún grupo ni nadador, el entreno queda como <strong>borrador</strong> y solo lo ves tú. Puedes compartirlo más tarde.</p>
   </div>
   <script>
   (function () {
@@ -168,7 +218,7 @@ render_admin_layout('entrenos', function() use ($accion, $verId, $filtroGrupo, $
   <input type="hidden" name="accion" value="crear">
   <?php $form(null, $filtroGrupo ? [$filtroGrupo] : [], isset($_GET['nadador']) ? [(int)$_GET['nadador']] : []); ?>
   <div style="display:flex;gap:12px;">
-    <button type="submit" class="btn btn-primary">Publicar</button>
+    <button type="submit" class="btn btn-primary">Guardar</button>
     <a href="/admin/entrenos" class="btn btn-gray">Cancelar</a>
   </div>
 </form>
@@ -179,15 +229,22 @@ render_admin_layout('entrenos', function() use ($accion, $verId, $filtroGrupo, $
 
     if ($verId > 0) {
         $entreno = obtener_entreno($pdo, $verId);
-        if (!$entreno) {
+        if (!$entreno || (entreno_es_borrador($pdo, $verId) && (int)$entreno['creado_por'] !== $uid)) {
             echo '<div class="card" style="padding:24px;">Entreno no encontrado. <a href="/admin/entrenos">Volver</a></div>';
             return;
         }
         $archivos = archivos_de_entrenos($pdo, [$verId])[$verId] ?? [];
 ?>
 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
-  <h1 style="margin:0;"><?= e($entreno['titulo']) ?></h1>
-  <a href="/admin/entrenos" class="btn btn-gray btn-sm">← Volver al listado</a>
+  <div>
+    <h1 style="margin:0;"><?= e($entreno['titulo']) ?></h1>
+    <?php if (entreno_es_borrador($pdo, $verId)): ?>
+      <span class="badge badge-gray" style="margin-top:4px;">Borrador · solo tú</span>
+    <?php else: ?>
+      <span class="badge badge-blue" style="margin-top:4px;">Compartido</span>
+    <?php endif; ?>
+  </div>
+  <a href="/admin/entrenos?mes=<?= e(substr($entreno['fecha'], 0, 7)) ?>" class="btn btn-gray btn-sm">← Volver</a>
 </div>
 <?php render_flash(); ?>
 
@@ -256,7 +313,8 @@ function confirmarBorrarArchivo(id, nombre) {
         return;
     }
 
-    $entrenos = listar_entrenos($pdo, $filtroGrupo);
+    $esLista = $vista === 'lista';
+    $entrenos = $esLista ? listar_entrenos($pdo, $filtroGrupo, $uid) : [];
 ?>
 
 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
@@ -264,9 +322,15 @@ function confirmarBorrarArchivo(id, nombre) {
   <a href="/admin/entrenos?accion=nuevo<?= $filtroGrupo ? '&grupo=' . $filtroGrupo : '' ?>" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Nuevo entreno</a>
 </div>
 <?php render_flash(); ?>
+<div style="display:flex;gap:8px;margin-bottom:16px;">
+  <a href="/admin/entrenos" class="btn btn-sm <?= $vista === 'calendario' ? 'btn-primary' : 'btn-gray' ?>">Calendario</a>
+  <a href="/admin/entrenos?vista=lista" class="btn btn-sm <?= $vista === 'lista' ? 'btn-primary' : 'btn-gray' ?>">Lista</a>
+</div>
 
+<?php if ($esLista): ?>
 <?php if ($grupos): ?>
 <form method="GET" class="mb-4">
+  <input type="hidden" name="vista" value="lista">
   <select name="grupo" class="form-control" style="width:auto;" onchange="this.form.submit()">
     <option value="0">Todos los grupos</option>
     <?php foreach ($grupos as $g): ?>
@@ -290,7 +354,13 @@ function confirmarBorrarArchivo(id, nombre) {
             <tr>
               <td><?= date('d/m/Y', strtotime($en['fecha'])) ?></td>
               <td style="font-weight:600;"><?= e($en['titulo']) ?></td>
-              <td class="text-muted"><?= e(implode(' · ', array_filter([$en['grupos'], $en['nadadores']])) ?: '— sin destinatarios —') ?></td>
+              <td class="text-muted">
+                <?php if ((int)$en['es_borrador']): ?>
+                  <span class="badge badge-gray">Borrador</span>
+                <?php else: ?>
+                  <?= e(implode(' · ', array_filter([$en['grupos'], $en['nadadores']])) ?: '— sin destinatarios —') ?>
+                <?php endif; ?>
+              </td>
               <td><?= (int)$en['num_archivos'] ?: '—' ?></td>
               <td><a href="/admin/entrenos?ver=<?= (int)$en['id'] ?>" class="btn btn-gray btn-sm">Ver →</a></td>
             </tr>
@@ -299,6 +369,161 @@ function confirmarBorrarArchivo(id, nombre) {
       </table>
     </div>
   </div>
+<?php endif; ?>
+<?php else: ?>
+<?php
+    $mesInput = is_string($_GET['mes'] ?? null) ? $_GET['mes'] : '';
+    $mes = date('Y-m');
+    if (preg_match('/^(\d{4})-(\d{2})$/', $mesInput, $mm) && (int)$mm[2] >= 1 && (int)$mm[2] <= 12) {
+        $mes = $mesInput;
+    }
+    $inicioMes = new DateTimeImmutable($mes . '-01');
+    $finMes = $inicioMes->modify('last day of this month');
+    $inicioCal = $inicioMes->modify('-' . ((int)$inicioMes->format('N') - 1) . ' days');
+    $finCal = $finMes->modify('+' . (7 - (int)$finMes->format('N')) . ' days');
+    $desde = $inicioCal->format('Y-m-d');
+    $hasta = $finCal->format('Y-m-d');
+    $entrenosCal = listar_entrenos_calendario($pdo, $uid, $desde, $hasta);
+    $objetivos = objetivos_entreno_rango($pdo, $uid, $desde, $hasta);
+
+    $meses = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+    $tituloMes = $meses[(int)$inicioMes->format('n')] . ' ' . $inicioMes->format('Y');
+    $mesPrev = $inicioMes->modify('-1 month')->format('Y-m');
+    $mesNext = $inicioMes->modify('+1 month')->format('Y-m');
+    $diasSemana = ['', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
+    $diasSemanaCorto = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+    $hoyYmd = date('Y-m-d');
+?>
+<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
+  <div style="display:flex;align-items:center;gap:8px;">
+    <a href="/admin/entrenos?mes=<?= e($mesPrev) ?>" class="btn btn-gray btn-sm" aria-label="Mes anterior">‹</a>
+    <h2 style="margin:0;font-size:18px;"><?= e($tituloMes) ?></h2>
+    <a href="/admin/entrenos?mes=<?= e($mesNext) ?>" class="btn btn-gray btn-sm" aria-label="Mes siguiente">›</a>
+  </div>
+  <a href="/admin/entrenos" class="btn btn-gray btn-sm">Hoy</a>
+</div>
+
+<div class="ce-cal">
+  <div class="cal-dow ce-cab">Semana</div>
+  <?php for ($i = 1; $i <= 7; $i++): ?>
+    <div class="cal-dow ce-cab"><?= e($diasSemanaCorto[$i]) ?></div>
+  <?php endfor; ?>
+  <?php for ($semana = $inicioCal; $semana->format('Y-m-d') <= $hasta; $semana = $semana->modify('+7 days')): ?>
+    <?php
+      $semanaYmd = $semana->format('Y-m-d');
+      $objSemana = $objetivos['semana'][$semanaYmd] ?? '';
+    ?>
+    <div class="ce-semana" role="button" tabindex="0"
+         data-tipo="semana" data-fecha="<?= e($semanaYmd) ?>"
+         data-texto="<?= e($objSemana) ?>"
+         data-titulo="Objetivo de la semana del <?= e($semana->format('d/m')) ?>">
+      <div style="font-weight:600;color:var(--gray);">Semana</div>
+      <?php if ($objSemana !== ''): ?>
+        <div class="ce-cal-obj"><?= nl2br(e($objSemana)) ?></div>
+      <?php else: ?>
+        <span class="text-muted">+ Objetivo semanal</span>
+      <?php endif; ?>
+    </div>
+    <?php for ($d = 0; $d < 7; $d++): ?>
+      <?php
+        $dia = $semana->modify("+$d days");
+        $ymd = $dia->format('Y-m-d');
+        $enMes = $dia->format('Y-m') === $mes;
+        $objDia = $objetivos['dia'][$ymd] ?? '';
+        $entDia = $entrenosCal[$ymd] ?? [];
+        $claseDia = 'ce-dia' . ($enMes ? '' : ' ce-fuera') . ($ymd === $hoyYmd ? ' ce-hoy' : '');
+        $tituloDia = 'Objetivo del ' . $diasSemana[(int)$dia->format('N')] . ' ' . $dia->format('d/m');
+      ?>
+      <div class="<?= $claseDia ?>" role="button" tabindex="0"
+           data-tipo="dia" data-fecha="<?= e($ymd) ?>"
+           data-texto="<?= e($objDia) ?>"
+           data-titulo="<?= e($tituloDia) ?>">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+          <span style="font-weight:700;"><?= $dia->format('j') ?></span>
+          <span class="ce-dow-movil" style="color:var(--gray);"><?= e($diasSemanaCorto[(int)$dia->format('N')]) ?></span>
+        </div>
+        <?php if ($objDia !== ''): ?>
+          <div class="ce-cal-obj"><i class="bi bi-bullseye"></i> <?= nl2br(e($objDia)) ?></div>
+        <?php endif; ?>
+        <?php foreach ($entDia as $en): ?>
+          <a href="/admin/entrenos?ver=<?= (int)$en['id'] ?>" class="ce-entreno<?= $en['es_borrador'] ? ' ce-borrador' : '' ?>">
+            <i class="bi <?= $en['es_borrador'] ? 'bi-pencil-square' : 'bi-send-check' ?>"></i> <?= e($en['titulo']) ?>
+          </a>
+        <?php endforeach; ?>
+      </div>
+    <?php endfor; ?>
+  <?php endfor; ?>
+</div>
+
+<p class="text-muted text-sm" style="margin-top:12px;">
+  <span class="badge badge-blue">Compartido</span> lo ven los grupos y nadadores elegidos ·
+  <span class="badge badge-gray">Borrador</span> solo lo ves tú.
+  Los objetivos son privados: solo los ves tú.
+</p>
+
+<div id="modal-objetivo" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;align-items:center;justify-content:center;">
+  <div style="background:white;padding:24px;border-radius:8px;max-width:520px;width:90%;">
+    <h3 id="objetivo-titulo" style="margin:0 0 12px;"></h3>
+    <form method="POST" action="/admin/entrenos">
+      <?= csrf_field() ?>
+      <input type="hidden" name="accion" value="guardar_objetivo">
+      <input type="hidden" name="tipo" id="objetivo-tipo">
+      <input type="hidden" name="fecha" id="objetivo-fecha">
+      <input type="hidden" name="mes" value="<?= e($mes) ?>">
+      <textarea name="texto" id="objetivo-texto" class="form-control" rows="5" maxlength="2000"></textarea>
+      <p class="text-muted text-sm" style="margin-top:6px;">Déjalo vacío para borrarlo. Solo lo ves tú.</p>
+      <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;margin-top:16px;flex-wrap:wrap;">
+        <a id="objetivo-nuevo" href="/admin/entrenos?accion=nuevo" class="btn btn-gray btn-sm" style="display:none;"><i class="bi bi-plus-lg"></i> Nuevo entreno este día</a>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button type="button" class="btn btn-gray" onclick="document.getElementById('modal-objetivo').style.display='none'">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+(function () {
+  var cal = document.querySelector('.ce-cal');
+  var modal = document.getElementById('modal-objetivo');
+  if (!cal || !modal) return;
+  var titulo = document.getElementById('objetivo-titulo');
+  var textarea = document.getElementById('objetivo-texto');
+  var nuevo = document.getElementById('objetivo-nuevo');
+  function abrir(celda) {
+    var tipo = celda.dataset.tipo;
+    document.getElementById('objetivo-tipo').value = tipo;
+    document.getElementById('objetivo-fecha').value = celda.dataset.fecha || '';
+    titulo.textContent = celda.dataset.titulo || '';
+    textarea.value = celda.dataset.texto || '';
+    if (tipo === 'dia') {
+      nuevo.href = '/admin/entrenos?accion=nuevo&fecha=' + encodeURIComponent(celda.dataset.fecha || '');
+      nuevo.style.display = '';
+    } else {
+      nuevo.style.display = 'none';
+    }
+    modal.style.display = 'flex';
+    textarea.focus();
+  }
+  cal.addEventListener('click', function (ev) {
+    if (ev.target.closest('a')) return;
+    var celda = ev.target.closest('.ce-semana, .ce-dia');
+    if (celda) abrir(celda);
+  });
+  cal.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Enter') return;
+    if (ev.target.closest('a')) return;
+    var celda = ev.target.closest('.ce-semana, .ce-dia');
+    if (celda && celda === ev.target) {
+      ev.preventDefault();
+      abrir(celda);
+    }
+  });
+  modal.addEventListener('click', function (ev) { if (ev.target === modal) modal.style.display = 'none'; });
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') modal.style.display = 'none'; });
+})();
+</script>
 <?php endif; ?>
 <?php
 });

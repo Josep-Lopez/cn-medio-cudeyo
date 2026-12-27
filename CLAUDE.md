@@ -77,7 +77,7 @@ cn-medio-cudeyo/
     │   ├── grupos.php         ← Grupos de entrenamiento (crear/editar/borrar, asignar/quitar nadadores) — entrenador
     │   ├── competiciones.php  ← Competiciones del entrenador: listado + pestañas Convocatoria / Relevos / Mínimas / Resultados / Datos
     │   ├── competicion_tiempo.php ← Detalle de tiempo + hilo de comentarios (staff, sin restricción de propiedad)
-    │   └── entrenos.php       ← Entrenos por grupo de entrenamiento: listado / nuevo / editar (texto + fotos/PDF)
+    │   └── entrenos.php       ← Entrenos: calendario mensual con objetivos privados semana/día (por defecto) / lista / nuevo / editar (texto + fotos/PDF; sin destinatarios = borrador)
     ├── directiva/
     │   ├── socios.php      ← Lista socios + cuotas (directiva ver; tesorero edita)
     │   ├── actas.php       ← Actas (directiva ve publicadas; secretario edita)
@@ -186,6 +186,7 @@ render_directiva_layout($activePage, fn)   // Sidebar directiva + main
 | `entrenos` / `entreno_grupos` | Entrenos publicados por el entrenador (título, fecha, descripción) y grupos destino (N:N) |
 | `entreno_nadadores` | Nadadores concretos a los que se envía un entreno (además de, o en vez de, grupos) |
 | `entreno_archivos` | Fotos/PDF por entreno (JPG/PNG/WEBP/PDF, máx 10 MB, máx 10/entreno) en `public/uploads/entrenos/` (acceso directo denegado) |
+| `entreno_objetivos` | Objetivos privados del entrenador en el calendario de entrenos (`tipo` dia/semana; semana = lunes; UNIQUE user+tipo+fecha). Entreno sin destinatarios = borrador solo del autor; `entrenos.compartido_at` marca cuándo se compartió (visibilidad para grupos) |
 | `entreno_vistos` | Qué entrenos ha visto cada nadador (aviso de nuevos en navbar y panel) |
 | `records_relevos` | Récords de relevo del club introducidos a mano (nadadores en texto libre `nadador1..8` + `parcialN` por posta, 5-8 solo en 8x50; `userN_id` si el nombre coincide con un socio → sale en su perfil; histórico, el vigente es el mejor tiempo) |
 | `festivos` | Días festivos marcados a mano desde Pasar lista; cuentan como fin de semana en asistencia (`es_dia_extra()`) |
